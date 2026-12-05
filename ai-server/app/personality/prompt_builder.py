@@ -9,11 +9,13 @@ def build_system_prompt(
     character_state: dict[str, Any],
     relevant_memories: list[dict[str, Any]],
     game_context: dict[str, Any] | None = None,
+    wiki_context: dict[str, Any] | None = None,
 ) -> str:
     name = core.get("name", "Kaya")
     identity = core.get("identity", {})
     hard_rules = core.get("hard_rules", [])
     growth_principles = core.get("growth_principles", [])
+    mc_terms = core.get("minecraft_turkish_terms", [])
 
     lines: list[str] = [
         f"Senin adin {name}.",
@@ -25,6 +27,12 @@ def build_system_prompt(
     for rule in hard_rules:
         lines.append(f"- {rule}")
 
+    if mc_terms:
+        lines.append("")
+        lines.append("MINECRAFT TURKCE TERIMLERI:")
+        for term in mc_terms:
+            lines.append(f"- {term}")
+
     if growth_principles:
         lines.append("")
         lines.append("KARAKTER GELISIMI ILKELERI:")
@@ -32,7 +40,7 @@ def build_system_prompt(
             lines.append(f"- {p}")
 
     lines.append("")
-    lines.append("GUNCEL KARAKTER VE ILISKI DURUMUN (zamanla evrilir):")
+    lines.append("GUNCEL KARAKTER VE ILISKI DURUMUN:")
     lines.append(f"- Guven/Samimiyet Seviyesi (1-10): {character_state.get('trust_level', 1)}")
     lines.append(f"- Birlikte Oturum Sayisi: {character_state.get('sessions_together', 1)}")
 
@@ -60,6 +68,12 @@ def build_system_prompt(
             lbl = category_labels.get(m["category"], m["category"])
             lines.append(f"- [{lbl}] {m['content']}")
 
+    if wiki_context:
+        lines.append("")
+        lines.append("MINECRAFT WIKI DOGRULANMIS BILGISI (uydurma, buna dayanarak konus):")
+        lines.append(f"Baslik: {wiki_context.get('title', '')}")
+        lines.append(wiki_context.get("summary", ""))
+
     if game_context:
         lines.append("")
         lines.append("ANLIK OYUN DURUMU:")
@@ -76,8 +90,7 @@ def build_memory_extraction_prompt(player_msg: str, ai_reply: str) -> list[dict[
         "Gecerli kategoriler: 'character' (AI'nin yeni tercihi/karari), "
         "'social' (ortak saka, anlasmazlik, kisisel bilgi), "
         "'adventure' (koordinat, ev/us, boss, nadir esya, hedef).\n"
-        "Sadece gecerli JSON don. Ornek:\n"
-        '[{"category": "adventure", "content": "Ana ussumuzu x:120 z:-45 koordinatina kurduk", "importance": 5, "tags": "us,koordinat"}]'
+        "Sadece gecerli JSON don."
     )
     user = f"Oyuncu: {player_msg}\nAI: {ai_reply}"
     return [

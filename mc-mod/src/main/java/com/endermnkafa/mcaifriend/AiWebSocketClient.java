@@ -1,0 +1,143 @@
+package com.endermnkafa.mcaifriend;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.logging.LogUtils;
+import org.slf4j.Logger;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.time.Duration;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+
+/**
+ * Java 17 yerlesik WebSocket istemcisi (ekstra kutuphane bagimliligi yok).
+ * Minecraft ana tick thread'ini asla bloklamaz.
+ */
+public class AiWebSocketClient {
+    private static final Logger LOGGER = LogUtils.getLogger();
+
+    private final URI serverUri;
+    private final HttpClient httpClient;
+    private final BiConsumer<String, String> onAiChatCallback;
+    private final AtomicBoolean connecting = new AtomicBoolean(false);
+
+    private volatile WebSocket webSocket;
+
+    public AiWebSocketClient(String wsUrl, BiConsumer<String, String> onAiChatCallback) {
+        this.serverUri = URI.create(wsUrl);
+        this.onAiChatCallback = onAiChatCallback;
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .build();
+    }
+
+    public boolean isConnected() {
+        WebSocket ws = this.webSocket;
+        return ws != null && !ws.isOutputClosed() && !ws.isInputClosed();
+    }
+
+    public void connectAsync() {
+        if (isConnected() || !connecting.compareAndSet(false, true)) {
+            return;
+        }
+        LOGGER.info("[McAiFriend] AI sunucusuna baglaniliyor: {}", serverUri);
+        httpClient.newWebSocketBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .buildAsync(serverUri, new Listener())
+                .whenComplete((ws, err) -> {
+                    connecting.set(false);
+                    if (err != null) {
+                        LOGGER.warn("[McAiFriend] AI sunucusuna baglanilamadi: {}", err.getMessage());
+                        this.webSocket = null;
+                    } else {
+                        this.webSocket = ws;
+                        LOGGER.info("[McAiFriend] AI sunucusuna baglanildi.");
+                    }
+                });
+    }
+
+    public void disconnect() {
+        WebSocket ws = this.webSocket;
+        this.webSocket = null;
+        if (ws != null) {
+            try {
+                ws.sendClose(WebSocket.NORMAL_CLOSURE, "Server stopping");
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public boolean sendPlayerChat(String sender, String message) {
+        if (!isConnected()) {
+            connectAsync();
+            return false;
+        }
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "player_chat");
+        payload.addProperty("sender", sender);
+        payload.addProperty("message", message);
+
+        try {
+            webSocket.sendText(payload.toString(), true);
+            return true;
+        } catch (Exception e) {
+            LOGGER.warn("[McAiFriend] Mesaj gonderilemedi: {}", e.getMessage());
+            this.webSocket = null;
+            return false;
+        }
+    }
+
+    private class Listener implements WebSocket.Listener {
+        private final StringBuilder buffer = new StringBuilder();
+
+        @Override
+        public void onOpen(WebSocket ws) {
+            ws.request(1);
+        }
+
+        @Override
+        public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
+            buffer.append(data);
+            if (last) {
+                String fullText = buffer.toString();
+                buffer.setLength(0);
+                handleIncoming(fullText);
+            }
+            ws.request(1);
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
+            LOGGER.info("[McAiFriend] AI sunucu baglantisi kapandi ({}): {}", statusCode, reason);
+            AiWebSocketClient.this.webSocket = null;
+            return null;
+        }
+
+        @Override
+        public void onError(WebSocket ws, Throwable error) {
+            LOGGER.warn("[McAiFriend] WebSocket hatasi: {}", error.getMessage());
+            AiWebSocketClient.this.webSocket = null;
+        }
+    }
+
+    private void handleIncoming(String jsonText) {
+        try {
+            JsonObject obj = JsonParser.parseString(jsonText).getAsJsonObject();
+            String type = obj.has("type") ? obj.get("type").getAsString() : "";
+            if ("ai_chat".equals(type)) {
+                String aiName = obj.has("ai_name") ? obj.get("ai_name").getAsString() : "Kaya";
+                String reply = obj.has("reply") ? obj.get("reply").getAsString() : "";
+                if (!reply.isEmpty()) {
+                    onAiChatCallback.accept(aiName, reply);
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.warn("[McAiFriend] Gelen JSON islenemedi: {}", e.getMessage());
+        }
+    }
+}

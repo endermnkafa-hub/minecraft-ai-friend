@@ -15,6 +15,7 @@ from app.personality.prompt_builder import (
     build_memory_extraction_prompt,
     build_system_prompt,
 )
+from app.research.wiki_client import WikiResearchClient
 
 cfg = load_config()
 core_personality = load_core_personality(cfg.personality.core_path)
@@ -23,9 +24,10 @@ if not db_path.is_absolute():
     db_path = get_base_dir() / db_path
 
 memory_store = MemoryStore(db_path)
+wiki_client = WikiResearchClient(db_path)
 ollama = OllamaClient(cfg.ollama)
 
-app = FastAPI(title="Minecraft AI Friend Server", version="0.1.0")
+app = FastAPI(title="Minecraft AI Friend Server", version="0.2.0")
 
 
 class ChatRequest(BaseModel):
@@ -67,7 +69,6 @@ async def _extract_memories_background(player_msg: str, ai_reply: str) -> None:
                     tags=str(item.get("tags", "")),
                 )
     except Exception:
-        # Hafiza cikarimi sohbet akisini asla bozmamali
         pass
 
 
@@ -77,9 +78,17 @@ async def handle_player_message(
     game_context: dict[str, Any] | None = None,
     think: bool | None = None,
 ) -> dict[str, Any]:
+    wiki_context = None
+    clean_msg = message.strip()
+
+    if clean_msg.lower().startswith("!wiki "):
+        topic = clean_msg[6:].strip()
+        wiki_context = await wiki_client.lookup(topic)
+        clean_msg = f"Minecraft Wiki'ye bakip su konuyu kisaca acikla: {topic}"
+
     state = memory_store.get_character_state()
     relevant = memory_store.search_memories(
-        message, limit=cfg.memory.retrieved_memories_limit
+        clean_msg, limit=cfg.memory.retrieved_memories_limit
     )
     recent = memory_store.get_recent_messages(limit=cfg.memory.recent_messages_limit)
 
@@ -88,12 +97,13 @@ async def handle_player_message(
         character_state=state,
         relevant_memories=relevant,
         game_context=game_context,
+        wiki_context=wiki_context,
     )
 
     llm_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
     for m in recent:
         llm_messages.append({"role": m["role"], "content": m["content"]})
-    llm_messages.append({"role": "user", "content": f"{sender}: {message}"})
+    llm_messages.append({"role": "user", "content": f"{sender}: {clean_msg}"})
 
     result = await ollama.chat(llm_messages, think=think)
 
@@ -105,6 +115,7 @@ async def handle_player_message(
     return {
         "ai_name": core_personality.get("name", "Kaya"),
         "reply": result.content,
+        "wiki_used": wiki_context.get("title") if wiki_context else None,
         "metrics": {
             "model": result.model,
             "tokens_per_sec": result.tokens_per_sec,
@@ -124,6 +135,12 @@ async def health() -> dict[str, Any]:
         "ai_name": core_personality.get("name", "Kaya"),
         "ollama": ollama_status,
     }
+
+
+@app.get("/wiki")
+async def wiki_lookup(q: str) -> dict[str, Any]:
+    res = await wiki_client.lookup(q)
+    return res or {"error": "Bulunamadi", "query": q}
 
 
 @app.post("/chat")
