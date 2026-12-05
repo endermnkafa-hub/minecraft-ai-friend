@@ -1,0 +1,627 @@
+package com.endermnkafa.mcaifriend.player;
+
+import com.google.gson.JsonObject;
+import com.mojang.authlib.GameProfile;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.registries.ForgeRegistries;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.BiConsumer;
+
+/**
+ * Gercek bir Minecraft ServerPlayer olarak dunyaya katilan AI takim arkadasi.
+ * Tab listesinde gorunur, tum moblar (vanilla + modlu) tarafindan gercek oyuncu olarak hedeflenir,
+ * gercek oyuncu envanteri, acligi, zirhi ve fizigi ile oynar.
+ */
+public class KayaServerPlayer extends ServerPlayer {
+    public enum Mode {
+        FOLLOW, STAY, ROAM, ATTACK_HOSTILES, EXECUTING_PLAN
+    }
+
+    public static final String PLAYER_NAME = "Kaya";
+    public static final UUID PLAYER_UUID = UUID.nameUUIDFromBytes(("OfflinePlayer:" + PLAYER_NAME).getBytes(StandardCharsets.UTF_8));
+
+    private final Deque<JsonObject> stepQueue = new ArrayDeque<>();
+    private Mode mode = Mode.FOLLOW;
+    private BiConsumer<Boolean, String> actionResultCallback;
+
+    private JsonObject activeStep;
+    private BlockPos targetBlockPos;
+    private Vec3 roamTarget;
+    private int stepCountLeft = 0;
+    private int stepTicks = 0;
+    private int breakTicks = 0;
+    private int roamCooldown = 0;
+
+    public KayaServerPlayer(MinecraftServer server, ServerLevel level) {
+        super(server, level, new GameProfile(PLAYER_UUID, PLAYER_NAME));
+        this.setGameMode(GameType.SURVIVAL);
+    }
+
+    public void setActionResultCallback(BiConsumer<Boolean, String> cb) {
+        this.actionResultCallback = cb;
+    }
+
+    public Mode getMode() {
+        return this.mode;
+    }
+
+    public String getModeNameTr() {
+        return switch (this.mode) {
+            case FOLLOW -> "takip";
+            case STAY -> "bekleme";
+            case ROAM -> "serbest";
+            case ATTACK_HOSTILES -> "savas";
+            case EXECUTING_PLAN -> "gorev_yapiyor";
+        };
+    }
+
+    public void setSimpleMode(Mode newMode) {
+        clearPlan();
+        this.mode = newMode;
+    }
+
+    public void enqueueSteps(List<JsonObject> steps) {
+        clearPlan();
+        this.stepQueue.addAll(steps);
+        if (!this.stepQueue.isEmpty()) {
+            this.mode = Mode.EXECUTING_PLAN;
+        }
+    }
+
+    private void clearPlan() {
+        this.stepQueue.clear();
+        this.activeStep = null;
+        this.targetBlockPos = null;
+        this.stepCountLeft = 0;
+        this.stepTicks = 0;
+        this.breakTicks = 0;
+    }
+
+    public Map<String, Integer> getInventorySummary() {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        Inventory inv = this.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty()) {
+                ResourceLocation key = ForgeRegistries.ITEMS.getKey(st.getItem());
+                String name = key != null ? key.getPath() : st.getHoverName().getString();
+                map.merge(name, st.getCount(), Integer::sum);
+            }
+        }
+        return map;
+    }
+
+    /**
+     * Her sunucu tick'inde KayaPacketListener tarafindan cagirilir.
+     */
+    public void tickAiAndPhysics() {
+        if (!this.isAlive()) {
+            return;
+        }
+
+        // Varsayilan durma girdisi
+        this.xxa = 0.0F;
+        this.zza = 0.0F;
+        this.setJumping(false);
+
+        switch (this.mode) {
+            case FOLLOW -> tickFollowOwner();
+            case ROAM -> tickRoam();
+            case ATTACK_HOSTILES -> tickAttackHostiles();
+            case EXECUTING_PLAN -> tickPlanExecution();
+            case STAY -> { /* yerinde bekle */ }
+        }
+
+        // Gercek ServerPlayer tick'i (yercekimi, carpma, aclik, iyilesme, yerden esya toplama)
+        this.doTick();
+    }
+
+    private ServerPlayer findRealPlayer() {
+        for (ServerPlayer p : this.server.getPlayerList().getPlayers()) {
+            if (!(p instanceof KayaServerPlayer) && p.isAlive() && p.level() == this.level()) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    private void lookAndWalkToward(double tx, double ty, double tz, float stopDist) {
+        double dx = tx - this.getX();
+        double dy = ty - this.getY();
+        double dz = tz - this.getZ();
+        double horizDistSq = dx * dx + dz * dz;
+
+        float yaw = (float) (Mth.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F;
+        float pitch = (float) (-(Mth.atan2(dy, Math.sqrt(horizDistSq)) * (180.0D / Math.PI)));
+        this.setYRot(yaw);
+        this.setYHeadRot(yaw);
+        this.yBodyRot = yaw;
+        this.setXRot(Mth.clamp(pitch, -60.0F, 60.0F));
+
+        if (horizDistSq > (double) (stopDist * stopDist)) {
+            this.zza = 0.98F;
+            // Suda ise yuz, onunde 1 blok engel varsa zipla
+            if (this.isInWater()) {
+                this.setJumping(true);
+            } else if (this.onGround() && shouldJumpAhead(dx, dz)) {
+                this.jumpFromGround();
+            }
+        }
+    }
+
+    private boolean shouldJumpAhead(double dx, double dz) {
+        if (this.horizontalCollision) return true;
+        double len = Math.sqrt(dx * dx + dz * dz);
+        if (len < 0.01D) return false;
+        BlockPos front = BlockPos.containing(this.getX() + (dx / len) * 0.85D, this.getY(), this.getZ() + (dz / len) * 0.85D);
+        BlockState frontState = this.level().getBlockState(front);
+        BlockState aboveState = this.level().getBlockState(front.above());
+        return !frontState.isAir() && frontState.blocksMotion() && (!aboveState.blocksMotion());
+    }
+
+    private void tickFollowOwner() {
+        ServerPlayer owner = findRealPlayer();
+        if (owner == null) return;
+        double dist = this.distanceTo(owner);
+        if (dist > 32.0D) {
+            this.teleportTo(owner.serverLevel(), owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
+            return;
+        }
+        lookAndWalkToward(owner.getX(), owner.getY(), owner.getZ(), 3.2F);
+    }
+
+    private void tickRoam() {
+        if (roamTarget == null || this.distanceToSqr(roamTarget) < 4.0D || --roamCooldown <= 0) {
+            roamCooldown = 100;
+            double ox = (this.random.nextDouble() - 0.5D) * 16.0D;
+            double oz = (this.random.nextDouble() - 0.5D) * 16.0D;
+            roamTarget = new Vec3(this.getX() + ox, this.getY(), this.getZ() + oz);
+        }
+        lookAndWalkToward(roamTarget.x, roamTarget.y, roamTarget.z, 1.5F);
+    }
+
+    private void tickAttackHostiles() {
+        AABB box = this.getBoundingBox().inflate(24.0D);
+        List<Monster> monsters = this.level().getEntitiesOfClass(Monster.class, box);
+        monsters.sort(Comparator.comparingDouble(m -> m.distanceToSqr(this)));
+        if (monsters.isEmpty()) {
+            this.mode = Mode.FOLLOW;
+            return;
+        }
+        Monster target = monsters.get(0);
+        equipBestWeapon();
+        lookAndWalkToward(target.getX(), target.getY(), target.getZ(), 2.2F);
+        if (this.distanceTo(target) <= 3.3F && this.getAttackStrengthScale(0.5F) >= 0.9F) {
+            this.swing(InteractionHand.MAIN_HAND);
+            this.attack(target);
+        }
+    }
+
+    private void reportResult(boolean ok, String detail) {
+        if (actionResultCallback != null) {
+            actionResultCallback.accept(ok, detail);
+        }
+    }
+
+    private void tickPlanExecution() {
+        ServerLevel serverLevel = this.serverLevel();
+        if (activeStep == null) {
+            activeStep = stepQueue.poll();
+            targetBlockPos = null;
+            stepTicks = 0;
+            breakTicks = 0;
+            if (activeStep == null) {
+                this.mode = Mode.FOLLOW;
+                return;
+            }
+            stepCountLeft = activeStep.has("count") ? Math.max(1, activeStep.get("count").getAsInt()) : 1;
+        }
+
+        stepTicks++;
+        String action = getStr(activeStep, "action");
+
+        switch (action) {
+            case "follow" -> setSimpleMode(Mode.FOLLOW);
+            case "stay" -> setSimpleMode(Mode.STAY);
+            case "roam" -> setSimpleMode(Mode.ROAM);
+            case "attack_hostiles" -> setSimpleMode(Mode.ATTACK_HOSTILES);
+            case "come_here" -> {
+                ServerPlayer owner = findRealPlayer();
+                if (owner != null && this.distanceTo(owner) > 12.0F) {
+                    this.teleportTo(owner.serverLevel(), owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
+                }
+                activeStep = null;
+            }
+            case "equip" -> {
+                String q = getStr(activeStep, "item");
+                if (!equipItemByName(q)) reportResult(false, "Envanterde '" + q + "' yok.");
+                activeStep = null;
+            }
+            case "give_player" -> {
+                String q = getStr(activeStep, "item");
+                ServerPlayer owner = findRealPlayer();
+                if (owner == null || !giveItemToPlayer(owner, q, stepCountLeft)) {
+                    reportResult(false, "Envanterde verilecek '" + q + "' yok.");
+                }
+                activeStep = null;
+            }
+            case "craft" -> {
+                String q = getStr(activeStep, "item");
+                String err = tryCraft(serverLevel, q, stepCountLeft);
+                if (err != null) {
+                    reportResult(false, err);
+                    clearPlan();
+                    this.mode = Mode.FOLLOW;
+                    return;
+                }
+                activeStep = null;
+            }
+            case "use_item" -> {
+                String q = getStr(activeStep, "item");
+                String err = tryUseItem(serverLevel, q);
+                if (err != null) reportResult(false, err);
+                activeStep = null;
+            }
+            case "place_block" -> {
+                String q = getStr(activeStep, "item");
+                int dx = activeStep.has("dx") ? activeStep.get("dx").getAsInt() : 1;
+                int dy = activeStep.has("dy") ? activeStep.get("dy").getAsInt() : 0;
+                int dz = activeStep.has("dz") ? activeStep.get("dz").getAsInt() : 0;
+                String err = tryPlaceBlock(serverLevel, q, this.blockPosition().offset(dx, dy, dz));
+                if (err != null) reportResult(false, err);
+                activeStep = null;
+            }
+            case "interact_block" -> tickInteractBlock(serverLevel, getStr(activeStep, "target"));
+            case "smelt" -> tickSmeltInFurnace(serverLevel, getStr(activeStep, "item"), getStr(activeStep, "fuel"));
+            case "gather" -> tickGatherBlock(serverLevel, getStr(activeStep, "target"));
+            default -> activeStep = null;
+        }
+    }
+
+    private void tickGatherBlock(ServerLevel level, String target) {
+        if (stepTicks > 400) {
+            reportResult(false, "'" + target + "' toplarken zaman asimi oldu.");
+            activeStep = null;
+            return;
+        }
+        if (targetBlockPos == null || !matchesBlockQuery(level.getBlockState(targetBlockPos), target)) {
+            targetBlockPos = findNearestMatchingBlock(level, target, 18);
+            if (targetBlockPos == null) {
+                reportResult(false, "Yakinda '" + target + "' blogu bulunamadi.");
+                clearPlan();
+                this.mode = Mode.FOLLOW;
+                return;
+            }
+            breakTicks = 0;
+        }
+
+        double distSq = this.distanceToSqr(targetBlockPos.getX() + 0.5D, targetBlockPos.getY() + 0.5D, targetBlockPos.getZ() + 0.5D);
+        lookAndWalkToward(targetBlockPos.getX() + 0.5D, targetBlockPos.getY(), targetBlockPos.getZ() + 0.5D, 2.8F);
+
+        if (distSq <= 12.25D) { // 3.5 blok erisim
+            this.zza = 0.0F;
+            equipBestToolFor(level.getBlockState(targetBlockPos));
+            breakTicks++;
+            if (breakTicks % 6 == 0) this.swing(InteractionHand.MAIN_HAND);
+            if (breakTicks >= 20) {
+                level.destroyBlock(targetBlockPos, true, this);
+                stepCountLeft--;
+                targetBlockPos = null;
+                breakTicks = 0;
+                if (stepCountLeft <= 0) activeStep = null;
+            }
+        }
+    }
+
+    private void tickInteractBlock(ServerLevel level, String target) {
+        if (stepTicks > 200) {
+            reportResult(false, "'" + target + "' ile etkilesime gecilemedi.");
+            activeStep = null;
+            return;
+        }
+        if (targetBlockPos == null) {
+            targetBlockPos = findNearestMatchingBlock(level, target, 16);
+            if (targetBlockPos == null) {
+                reportResult(false, "Yakinda '" + target + "' bulunamadi.");
+                activeStep = null;
+                return;
+            }
+        }
+        double distSq = this.distanceToSqr(targetBlockPos.getX() + 0.5D, targetBlockPos.getY() + 0.5D, targetBlockPos.getZ() + 0.5D);
+        lookAndWalkToward(targetBlockPos.getX() + 0.5D, targetBlockPos.getY(), targetBlockPos.getZ() + 0.5D, 2.8F);
+        if (distSq <= 12.25D) {
+            this.zza = 0.0F;
+            this.swing(InteractionHand.MAIN_HAND);
+            BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(targetBlockPos), Direction.UP, targetBlockPos, false);
+            level.getBlockState(targetBlockPos).use(level, this, InteractionHand.MAIN_HAND, hit);
+            activeStep = null;
+        }
+    }
+
+    private void tickSmeltInFurnace(ServerLevel level, String inputItem, String fuelItem) {
+        if (stepTicks > 200) {
+            reportResult(false, "Firina ulasilamadi.");
+            activeStep = null;
+            return;
+        }
+        if (targetBlockPos == null) {
+            targetBlockPos = findNearestMatchingBlock(level, "furnace", 16);
+            if (targetBlockPos == null) {
+                reportResult(false, "Yakinda firin yok.");
+                activeStep = null;
+                return;
+            }
+        }
+        double distSq = this.distanceToSqr(targetBlockPos.getX() + 0.5D, targetBlockPos.getY() + 0.5D, targetBlockPos.getZ() + 0.5D);
+        lookAndWalkToward(targetBlockPos.getX() + 0.5D, targetBlockPos.getY(), targetBlockPos.getZ() + 0.5D, 2.8F);
+        if (distSq > 12.25D) return;
+
+        this.zza = 0.0F;
+        BlockEntity be = level.getBlockEntity(targetBlockPos);
+        if (be instanceof AbstractFurnaceBlockEntity furnace) {
+            this.swing(InteractionHand.MAIN_HAND);
+            ItemStack out = furnace.getItem(2);
+            if (!out.isEmpty()) {
+                if (this.getInventory().add(out.copy())) {
+                    furnace.setItem(2, ItemStack.EMPTY);
+                }
+            }
+            if (!inputItem.isEmpty()) {
+                ItemStack inStack = takeFromInventory(inputItem, 8);
+                if (!inStack.isEmpty() && furnace.getItem(0).isEmpty()) {
+                    furnace.setItem(0, inStack);
+                } else if (!inStack.isEmpty()) {
+                    this.getInventory().add(inStack);
+                }
+            }
+            if (!fuelItem.isEmpty()) {
+                ItemStack fuelStack = takeFromInventory(fuelItem, 4);
+                if (!fuelStack.isEmpty() && furnace.getItem(1).isEmpty()) {
+                    furnace.setItem(1, fuelStack);
+                } else if (!fuelStack.isEmpty()) {
+                    this.getInventory().add(fuelStack);
+                }
+            }
+            furnace.setChanged();
+        }
+        activeStep = null;
+    }
+
+    private String tryPlaceBlock(ServerLevel level, String itemQuery, BlockPos pos) {
+        if (!level.getBlockState(pos).canBeReplaced()) {
+            pos = pos.above();
+            if (!level.getBlockState(pos).canBeReplaced()) return "Blok koyulacak yer dolu.";
+        }
+        Inventory inv = this.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.getItem() instanceof BlockItem bi && matchesItemQuery(st, itemQuery)) {
+                Block block = bi.getBlock();
+                level.setBlockAndUpdate(pos, block.defaultBlockState());
+                this.swing(InteractionHand.MAIN_HAND);
+                st.shrink(1);
+                if (st.isEmpty()) inv.setItem(i, ItemStack.EMPTY);
+                return null;
+            }
+        }
+        return "Envanterde koyulacak '" + itemQuery + "' blogu yok.";
+    }
+
+    private String tryUseItem(ServerLevel level, String itemQuery) {
+        if (!itemQuery.isEmpty()) equipItemByName(itemQuery);
+        ItemStack hand = this.getMainHandItem();
+        if (hand.isEmpty()) return "Elinde kullanilacak esya yok.";
+        if (hand.isEdible() && hand.getFoodProperties(this) != null) {
+            int nut = hand.getFoodProperties(this).getNutrition();
+            this.getFoodData().eat(nut, hand.getFoodProperties(this).getSaturationModifier());
+            this.heal(Math.max(2.0F, nut));
+            hand.shrink(1);
+            this.swing(InteractionHand.MAIN_HAND);
+            return null;
+        }
+        hand.use(level, this, InteractionHand.MAIN_HAND);
+        this.swing(InteractionHand.MAIN_HAND);
+        return null;
+    }
+
+    private String tryCraft(ServerLevel level, String itemQuery, int times) {
+        var recipes = level.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING);
+        for (Recipe<?> recipe : recipes) {
+            ItemStack result = recipe.getResultItem(level.registryAccess());
+            if (result.isEmpty() || !matchesItemQuery(result, itemQuery)) continue;
+            int crafted = 0;
+            for (int t = 0; t < times; t++) {
+                if (!consumeIngredients(recipe.getIngredients())) break;
+                this.getInventory().add(result.copy());
+                crafted++;
+            }
+            if (crafted > 0) {
+                this.swing(InteractionHand.MAIN_HAND);
+                return null;
+            }
+            return "'" + itemQuery + "' craft etmek icin envanterde yeterli malzeme yok.";
+        }
+        return "'" + itemQuery + "' icin tarif bulunamadi.";
+    }
+
+    private boolean consumeIngredients(List<Ingredient> ingredients) {
+        Inventory inv = this.getInventory();
+        int[] usedPerSlot = new int[inv.getContainerSize()];
+        for (Ingredient ing : ingredients) {
+            if (ing.isEmpty()) continue;
+            boolean found = false;
+            for (int i = 0; i < inv.getContainerSize(); i++) {
+                ItemStack st = inv.getItem(i);
+                if (!st.isEmpty() && (st.getCount() - usedPerSlot[i]) > 0 && ing.test(st)) {
+                    usedPerSlot[i]++;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return false;
+        }
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            if (usedPerSlot[i] > 0) {
+                ItemStack st = inv.getItem(i);
+                st.shrink(usedPerSlot[i]);
+                if (st.isEmpty()) inv.setItem(i, ItemStack.EMPTY);
+            }
+        }
+        return true;
+    }
+
+    private boolean equipItemByName(String itemQuery) {
+        Inventory inv = this.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && matchesItemQuery(st, itemQuery)) {
+                if (i < 9) {
+                    inv.selected = i;
+                } else {
+                    ItemStack prev = inv.getItem(inv.selected);
+                    inv.setItem(inv.selected, st);
+                    inv.setItem(i, prev);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void equipBestWeapon() {
+        Inventory inv = this.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            ResourceLocation key = ForgeRegistries.ITEMS.getKey(st.getItem());
+            if (key != null && (key.getPath().contains("sword") || key.getPath().contains("axe"))) {
+                equipItemByName(key.getPath());
+                return;
+            }
+        }
+    }
+
+    private void equipBestToolFor(BlockState state) {
+        Inventory inv = this.getInventory();
+        int bestIdx = -1;
+        float bestSpeed = 1.0F;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty()) {
+                float sp = st.getDestroySpeed(state);
+                if (sp > bestSpeed) {
+                    bestSpeed = sp;
+                    bestIdx = i;
+                }
+            }
+        }
+        if (bestIdx != -1) {
+            if (bestIdx < 9) {
+                inv.selected = bestIdx;
+            } else {
+                ItemStack prev = inv.getItem(inv.selected);
+                inv.setItem(inv.selected, inv.getItem(bestIdx));
+                inv.setItem(bestIdx, prev);
+            }
+        }
+    }
+
+    private ItemStack takeFromInventory(String itemQuery, int maxCount) {
+        Inventory inv = this.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && matchesItemQuery(st, itemQuery)) {
+                int take = Math.min(maxCount, st.getCount());
+                ItemStack res = st.split(take);
+                if (st.isEmpty()) inv.setItem(i, ItemStack.EMPTY);
+                return res;
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    private boolean giveItemToPlayer(ServerPlayer player, String itemQuery, int count) {
+        ItemStack taken = takeFromInventory(itemQuery, count);
+        if (taken.isEmpty()) return false;
+        if (!player.getInventory().add(taken)) player.drop(taken, false);
+        return true;
+    }
+
+    private boolean matchesItemQuery(ItemStack stack, String query) {
+        if (query == null || query.isBlank()) return false;
+        String q = query.toLowerCase().replace(" ", "_");
+        ResourceLocation key = ForgeRegistries.ITEMS.getKey(stack.getItem());
+        String id = key != null ? key.toString().toLowerCase() : "";
+        String path = key != null ? key.getPath().toLowerCase() : "";
+        return path.equals(q) || id.equals(q) || path.contains(q);
+    }
+
+    private boolean matchesBlockQuery(BlockState state, String query) {
+        if (state.isAir() || query == null || query.isBlank()) return false;
+        String q = query.toLowerCase().replace(" ", "_");
+        if (q.equals("logs") || q.equals("log") || q.equals("wood") || q.equals("tree") || q.equals("odun")) {
+            return state.is(BlockTags.LOGS);
+        }
+        ResourceLocation key = ForgeRegistries.BLOCKS.getKey(state.getBlock());
+        String id = key != null ? key.toString().toLowerCase() : "";
+        String path = key != null ? key.getPath().toLowerCase() : "";
+        return path.equals(q) || id.equals(q) || path.contains(q);
+    }
+
+    private BlockPos findNearestMatchingBlock(ServerLevel level, String query, int radius) {
+        BlockPos origin = this.blockPosition();
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dy = -3; dy <= 5; dy++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    BlockPos p = origin.offset(dx, dy, dz);
+                    if (matchesBlockQuery(level.getBlockState(p), query)) {
+                        double d = p.distSqr(origin);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            best = p.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static String getStr(JsonObject obj, String key) {
+        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsString() : "";
+    }
+}

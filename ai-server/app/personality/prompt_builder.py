@@ -46,11 +46,12 @@ def _summarize_game_context(ctx: dict[str, Any]) -> str:
     if k:
         if k.get("present"):
             inv = k.get("inventory") or {}
-            inv_str = ", ".join(f"{name}:{cnt}" for name, cnt in list(inv.items())[:10]) if inv else "bos"
-            hand = k.get("main_hand", "bos")
+            inv_str = ", ".join(f"{name}:{cnt}" for name, cnt in list(inv.items())[:10]) if inv else "su an bos"
+            hand = k.get("main_hand") or ""
+            hand_str = f"elinde {hand} var" if hand else "eli bos (yumrukla da dovusebilir)"
             parts.append(
                 f"Sen (Kaya): hayattasin, can {k.get('health')}/20, uzaklik {k.get('distance_to_player')}m, "
-                f"mod: {k.get('mode')}, elinde: {hand}, envanterin: [{inv_str}]."
+                f"mod: {k.get('mode')}, {hand_str}, envanter: [{inv_str}]."
             )
         else:
             parts.append("Sen (Kaya): su an dunyada degilsin / oldun (respawn adimiyla dogabilirsin).")
@@ -82,7 +83,8 @@ def build_system_prompt(
     for rule in hard_rules:
         lines.append(f"- {rule}")
     lines.append("- Oyuncunun yazdigi kelimeyi tirnak icinde tekrarlama.")
-    lines.append("- Gercek envanterine bak; elinde kazma yoksa once odun topla -> tahta -> cubuk -> kazma craft et gibi gercek Minecraft sirasiyla plan kur.")
+    lines.append("- Oyuncu tehlikedeyken veya 'zombiye vur / yardim et' dediginde elinde silah olmasa bile hemen attack_hostiles ile yumrukla yardima kos; bahane uretme.")
+    lines.append("- Madencilik veya craft isterse gercek envanterine bakip dogru Minecraft sirasiyla plan kur (odun -> tahta -> cubuk -> kazma).")
     lines.append("- Yapamadigin bir seyi yapiyormus gibi asla yalan soyleme.")
 
     if learned_rules:
@@ -122,7 +124,7 @@ def build_system_prompt(
         lines.append('- {"action": "place_block", "item": "dirt|cobblestone|crafting_table|torch|<blok_id>", "dx": 1, "dy": 0, "dz": 0}')
         lines.append('- {"action": "interact_block", "target": "furnace|door|lever|button|chest|crafting_table|<blok_id>"}')
         lines.append('- {"action": "smelt", "item": "raw_iron|cobblestone|beef|<esya_id>", "fuel": "coal|oak_planks|oak_log"}')
-        lines.append('- {"action": "use_item", "item": "<elindeki_veya_envanterdeki_esya_id>"}')
+        lines.append('- {"action": "use_item", "item": "<esya_id>"}')
         lines.append('- {"action": "equip", "item": "<esya_id>"}')
         lines.append('- {"action": "give_player", "item": "<esya_id>", "count": 1}')
         lines.append('- {"action": "attack_hostiles"} | {"action": "follow"} | {"action": "stay"} | {"action": "roam"} | {"action": "come_here"} | {"action": "respawn"}')

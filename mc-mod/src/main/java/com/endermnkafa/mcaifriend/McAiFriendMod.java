@@ -1,7 +1,8 @@
 package com.endermnkafa.mcaifriend;
 
-import com.endermnkafa.mcaifriend.entity.KayaEntity;
-import com.endermnkafa.mcaifriend.entity.ModEntities;
+import com.endermnkafa.mcaifriend.player.KayaConnection;
+import com.endermnkafa.mcaifriend.player.KayaPacketListener;
+import com.endermnkafa.mcaifriend.player.KayaServerPlayer;
 import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
 import net.minecraft.ChatFormatting;
@@ -10,25 +11,20 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.Entity;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.ServerChatEvent;
 import net.minecraftforge.event.TickEvent;
-import net.minecraftforge.event.entity.EntityAttributeCreationEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
-import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import org.slf4j.Logger;
 
 import java.util.List;
-import java.util.UUID;
 
 @Mod(McAiFriendMod.MOD_ID)
 public class McAiFriendMod {
@@ -37,7 +33,7 @@ public class McAiFriendMod {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     private MinecraftServer currentServer;
-    private UUID kayaUuid;
+    private KayaServerPlayer kayaPlayer;
     private long lastProactiveMs = 0L;
     private boolean nightAnnounced = false;
     private int tickCounter = 0;
@@ -46,17 +42,9 @@ public class McAiFriendMod {
     private final AiWebSocketClient wsClient;
 
     public McAiFriendMod() {
-        IEventBus modBus = FMLJavaModLoadingContext.get().getModEventBus();
-        ModEntities.register(modBus);
-        modBus.addListener(this::onEntityAttributes);
-
         this.wsClient = new AiWebSocketClient(DEFAULT_WS_URL, this::handleAiReply);
         MinecraftForge.EVENT_BUS.register(this);
-        LOGGER.info("[McAiFriend] Mod yuklendi (v0.4 - Atomik Primitifler + Envanter + Craft).");
-    }
-
-    private void onEntityAttributes(EntityAttributeCreationEvent event) {
-        event.put(ModEntities.KAYA.get(), KayaEntity.createAttributes().build());
+        LOGGER.info("[McAiFriend] Mod yuklendi (v0.5 - Gercek ServerPlayer Kaya).");
     }
 
     @SubscribeEvent
@@ -67,25 +55,32 @@ public class McAiFriendMod {
 
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
+        if (this.kayaPlayer != null && this.currentServer != null) {
+            try {
+                this.currentServer.getPlayerList().remove(this.kayaPlayer);
+            } catch (Exception ignored) {
+            }
+        }
         this.wsClient.disconnect();
+        this.kayaPlayer = null;
         this.currentServer = null;
-        this.kayaUuid = null;
         this.respawnCountdownTicks = -1;
     }
 
     @SubscribeEvent
     public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
-            spawnOrTeleportKaya(player, false);
+        if (event.getEntity() instanceof ServerPlayer player && !(player instanceof KayaServerPlayer)) {
+            if (currentServer != null) {
+                currentServer.execute(() -> spawnOrTeleportKaya(player, false));
+            }
         }
     }
 
     @SubscribeEvent
     public void onLivingDeath(LivingDeathEvent event) {
-        if (event.getEntity() instanceof KayaEntity) {
-            this.kayaUuid = null;
-            this.respawnCountdownTicks = 100;
-            ServerPlayer player = getPrimaryPlayer();
+        if (event.getEntity() instanceof KayaServerPlayer) {
+            this.respawnCountdownTicks = 100; // 5 saniye sonra gercek oyuncu respawn
+            ServerPlayer player = getRealPlayer();
             if (player != null) {
                 String killer = event.getSource().getEntity() != null
                         ? event.getSource().getEntity().getName().getString()
@@ -99,22 +94,20 @@ public class McAiFriendMod {
     @SubscribeEvent
     public void onLivingHurt(LivingHurtEvent event) {
         long now = System.currentTimeMillis();
-        // Oyuncu Kaya'ya vurduysa Kaya saldirmaz, sadece sohbetten tepki verir
-        if (event.getEntity() instanceof KayaEntity kaya && event.getSource().getEntity() instanceof ServerPlayer player) {
+        if (event.getEntity() instanceof KayaServerPlayer kaya && event.getSource().getEntity() instanceof ServerPlayer attacker && !(attacker instanceof KayaServerPlayer)) {
             if ((now - lastProactiveMs) > 15_000L) {
                 lastProactiveMs = now;
-                JsonObject ctx = WorldStateCollector.collect(player, kaya);
+                JsonObject ctx = WorldStateCollector.collect(attacker, kaya);
                 wsClient.sendGameEvent("kaya_hit_by_player", "Oyuncu sana vurdu! Ona saldirmiyorsun, arkadasca ama dobra tepki ver.", ctx);
             }
             return;
         }
-        if (event.getEntity() instanceof ServerPlayer player) {
+        if (event.getEntity() instanceof ServerPlayer player && !(player instanceof KayaServerPlayer)) {
             float afterHealth = player.getHealth() - event.getAmount();
-            if (afterHealth > 0 && afterHealth <= 8.0F && (now - lastProactiveMs) > 45_000L) {
+            if (afterHealth > 0 && afterHealth <= 10.0F && (now - lastProactiveMs) > 35_000L) {
                 lastProactiveMs = now;
-                KayaEntity kaya = findKaya(player.serverLevel());
-                JsonObject ctx = WorldStateCollector.collect(player, kaya);
-                wsClient.sendGameEvent("player_low_health", "Oyuncu agir hasar aldi, kalan can: " + Math.round(afterHealth) + "/20", ctx);
+                JsonObject ctx = WorldStateCollector.collect(player, kayaPlayer);
+                wsClient.sendGameEvent("player_low_health", "Oyuncu hasar aldi, kalan can: " + Math.round(afterHealth) + "/20. Yakinda dusman varsa hemen attack_hostiles ile yardima kos!", ctx);
             }
         }
     }
@@ -122,11 +115,11 @@ public class McAiFriendMod {
     @SubscribeEvent
     public void onServerChat(ServerChatEvent event) {
         ServerPlayer player = event.getPlayer();
+        if (player instanceof KayaServerPlayer) return;
         String sender = player.getGameProfile().getName();
         String message = event.getRawText();
         if (message == null || message.isBlank()) return;
-        KayaEntity kaya = findKaya(player.serverLevel());
-        JsonObject ctx = WorldStateCollector.collect(player, kaya);
+        JsonObject ctx = WorldStateCollector.collect(player, kayaPlayer);
         boolean sent = wsClient.sendPlayerChat(sender, message, ctx);
         if (!sent) {
             player.sendSystemMessage(Component.literal("[AI] Yerel AI sunucusuna bagli degil ('/ai reconnect').").withStyle(ChatFormatting.GRAY));
@@ -141,17 +134,16 @@ public class McAiFriendMod {
             respawnCountdownTicks--;
         } else if (respawnCountdownTicks == 0) {
             respawnCountdownTicks = -1;
-            ServerPlayer player = getPrimaryPlayer();
-            if (player != null) {
-                spawnOrTeleportKaya(player, true);
-                player.sendSystemMessage(Component.literal("[AI] Kaya yeniden dogdu!").withStyle(ChatFormatting.GRAY));
+            ServerPlayer owner = getRealPlayer();
+            if (owner != null) {
+                respawnKaya(owner);
             }
         }
 
         if (++tickCounter < 100) return;
         tickCounter = 0;
 
-        ServerPlayer player = getPrimaryPlayer();
+        ServerPlayer player = getRealPlayer();
         if (player == null) return;
         long dayTime = player.serverLevel().getDayTime() % 24000L;
         if (dayTime >= 12500L && dayTime <= 13500L && !nightAnnounced) {
@@ -159,8 +151,7 @@ public class McAiFriendMod {
             long now = System.currentTimeMillis();
             if ((now - lastProactiveMs) > 60_000L) {
                 lastProactiveMs = now;
-                KayaEntity kaya = findKaya(player.serverLevel());
-                JsonObject ctx = WorldStateCollector.collect(player, kaya);
+                JsonObject ctx = WorldStateCollector.collect(player, kayaPlayer);
                 wsClient.sendGameEvent("night_approaching", "Hava kararmaya basladi, gece yaklasiyor.", ctx);
             }
         } else if (dayTime < 12000L) {
@@ -190,65 +181,65 @@ public class McAiFriendMod {
                     return 1;
                 }))
                 .then(Commands.literal("inv").executes(ctx -> {
-                    ServerPlayer player = ctx.getSource().getPlayerOrException();
-                    KayaEntity kaya = findKaya(player.serverLevel());
-                    if (kaya == null) {
-                        ctx.getSource().sendFailure(Component.literal("[AI] Kaya dunyada degil."));
+                    if (kayaPlayer == null || !kayaPlayer.isAlive()) {
+                        ctx.getSource().sendFailure(Component.literal("[AI] Kaya su an dunyada degil."));
                         return 0;
                     }
-                    ctx.getSource().sendSuccess(() -> Component.literal("[Kaya Envanter] " + kaya.getInventorySummary()).withStyle(ChatFormatting.AQUA), false);
+                    ctx.getSource().sendSuccess(() -> Component.literal("[Kaya Envanter] " + kayaPlayer.getInventorySummary()).withStyle(ChatFormatting.AQUA), false);
                     return 1;
                 }))
         );
     }
 
-    private ServerPlayer getPrimaryPlayer() {
+    private ServerPlayer getRealPlayer() {
         if (currentServer == null) return null;
-        return currentServer.getPlayerList().getPlayers().stream().findFirst().orElse(null);
-    }
-
-    private KayaEntity findKaya(ServerLevel level) {
-        if (kayaUuid != null) {
-            Entity e = level.getEntity(kayaUuid);
-            if (e instanceof KayaEntity k && k.isAlive()) {
-                attachCallback(k);
-                return k;
-            }
-        }
-        for (Entity e : level.getAllEntities()) {
-            if (e instanceof KayaEntity k && k.isAlive()) {
-                kayaUuid = k.getUUID();
-                attachCallback(k);
-                return k;
-            }
+        for (ServerPlayer p : currentServer.getPlayerList().getPlayers()) {
+            if (!(p instanceof KayaServerPlayer)) return p;
         }
         return null;
     }
 
-    private void attachCallback(KayaEntity kaya) {
+    private void attachCallback(KayaServerPlayer kaya) {
         kaya.setActionResultCallback((ok, detail) -> {
-            ServerPlayer player = getPrimaryPlayer();
-            if (player != null) {
-                JsonObject ctx = WorldStateCollector.collect(player, kaya);
+            ServerPlayer owner = getRealPlayer();
+            if (owner != null) {
+                JsonObject ctx = WorldStateCollector.collect(owner, kaya);
                 wsClient.sendActionResult(ok, detail, ctx);
             }
         });
     }
 
-    private void spawnOrTeleportKaya(ServerPlayer player, boolean forceTeleport) {
-        ServerLevel level = player.serverLevel();
-        KayaEntity existing = findKaya(level);
-        if (existing != null) {
-            if (forceTeleport) existing.teleportTo(player.getX() + 2.0D, player.getY(), player.getZ() + 2.0D);
+    private void spawnOrTeleportKaya(ServerPlayer owner, boolean forceTeleport) {
+        if (currentServer == null) return;
+        if (kayaPlayer != null && kayaPlayer.isAlive() && currentServer.getPlayerList().getPlayers().contains(kayaPlayer)) {
+            if (forceTeleport) {
+                kayaPlayer.teleportTo(owner.serverLevel(), owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
+            }
             return;
         }
-        KayaEntity kaya = ModEntities.KAYA.get().create(level);
-        if (kaya != null) {
-            kaya.moveTo(player.getX() + 2.0D, player.getY(), player.getZ() + 2.0D, player.getYRot(), 0.0F);
-            level.addFreshEntity(kaya);
-            this.kayaUuid = kaya.getUUID();
-            attachCallback(kaya);
+        // Eski olu kayit varsa kaldir
+        if (kayaPlayer != null) {
+            try { currentServer.getPlayerList().remove(kayaPlayer); } catch (Exception ignored) {}
+            kayaPlayer = null;
         }
+        ServerLevel level = owner.serverLevel();
+        KayaConnection conn = new KayaConnection();
+        KayaServerPlayer kaya = new KayaServerPlayer(currentServer, level);
+        currentServer.getPlayerList().placeNewPlayer(conn, kaya);
+        // placeNewPlayer standart listener atar; keep-alive kick olmamasi icin kendi listener'imizla degistiriyoruz
+        kaya.connection = new KayaPacketListener(currentServer, conn, kaya);
+        kaya.teleportTo(level, owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
+        attachCallback(kaya);
+        this.kayaPlayer = kaya;
+    }
+
+    private void respawnKaya(ServerPlayer owner) {
+        if (currentServer == null) return;
+        if (kayaPlayer != null) {
+            try { currentServer.getPlayerList().remove(kayaPlayer); } catch (Exception ignored) {}
+            kayaPlayer = null;
+        }
+        spawnOrTeleportKaya(owner, true);
     }
 
     private void handleAiReply(String aiName, String reply, List<JsonObject> steps) {
@@ -268,22 +259,19 @@ public class McAiFriendMod {
     }
 
     private void executeSteps(List<JsonObject> steps) {
-        ServerPlayer player = getPrimaryPlayer();
-        if (player == null) return;
+        ServerPlayer owner = getRealPlayer();
+        if (owner == null) return;
 
-        // Ilk adim respawn ise hemen dogur
         if (steps.size() == 1 && "respawn".equals(steps.get(0).get("action").getAsString())) {
             respawnCountdownTicks = -1;
-            spawnOrTeleportKaya(player, true);
+            respawnKaya(owner);
             return;
         }
-
-        KayaEntity kaya = findKaya(player.serverLevel());
-        if (kaya == null) {
-            spawnOrTeleportKaya(player, true);
-            kaya = findKaya(player.serverLevel());
-            if (kaya == null) return;
+        if (kayaPlayer == null || !kayaPlayer.isAlive()) {
+            respawnKaya(owner);
         }
-        kaya.enqueueSteps(steps);
+        if (kayaPlayer != null) {
+            kayaPlayer.enqueueSteps(steps);
+        }
     }
 }

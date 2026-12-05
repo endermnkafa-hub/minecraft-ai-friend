@@ -1,6 +1,6 @@
 package com.endermnkafa.mcaifriend;
 
-import com.endermnkafa.mcaifriend.entity.KayaEntity;
+import com.endermnkafa.mcaifriend.player.KayaServerPlayer;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.core.BlockPos;
@@ -18,7 +18,7 @@ import java.util.Map;
 
 public class WorldStateCollector {
 
-    public static JsonObject collect(ServerPlayer player, KayaEntity kaya) {
+    public static JsonObject collect(ServerPlayer player, KayaServerPlayer kaya) {
         ServerLevel level = player.serverLevel();
         BlockPos pos = player.blockPosition();
 
@@ -57,12 +57,13 @@ public class WorldStateCollector {
         if (kaya != null && kaya.isAlive()) {
             kObj.addProperty("present", true);
             kObj.addProperty("health", Math.round(kaya.getHealth() * 10.0) / 10.0);
+            kObj.addProperty("food", kaya.getFoodData().getFoodLevel());
             kObj.addProperty("distance_to_player", Math.round(kaya.distanceTo(player)));
             kObj.addProperty("mode", kaya.getModeNameTr());
 
             ItemStack hand = kaya.getMainHandItem();
             if (hand.isEmpty()) {
-                kObj.addProperty("main_hand", "bos");
+                kObj.addProperty("main_hand", "");
             } else {
                 ResourceLocation key = ForgeRegistries.ITEMS.getKey(hand.getItem());
                 kObj.addProperty("main_hand", key != null ? key.getPath() : hand.getHoverName().getString());
