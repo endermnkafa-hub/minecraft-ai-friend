@@ -1,6 +1,8 @@
 package com.endermnkafa.mcaifriend.player;
 
+import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.network.Connection;
+import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.PacketSendListener;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
@@ -10,12 +12,14 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 
 /**
- * Sahte yerel ag baglantisi: Kaya'nin gercek bir ServerPlayer olarak tek oyunculu
- * dunyaya katilmasini saglar (ag trafigi uretmez).
+ * EmbeddedChannel ile baslatilan sahte yerel baglanti.
+ * Forge ve Minecraft 1.20.1'in null channel / gecersiz oyuncu verisi hatasini onler.
  */
 public class KayaConnection extends Connection {
     public KayaConnection() {
         super(PacketFlow.SERVERBOUND);
+        new EmbeddedChannel(this);
+        this.setProtocol(ConnectionProtocol.PLAY);
     }
 
     @Override

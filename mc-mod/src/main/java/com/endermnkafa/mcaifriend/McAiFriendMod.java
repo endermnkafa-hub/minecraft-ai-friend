@@ -38,13 +38,14 @@ public class McAiFriendMod {
     private boolean nightAnnounced = false;
     private int tickCounter = 0;
     private int respawnCountdownTicks = -1;
+    private int initialSpawnDelayTicks = -1;
 
     private final AiWebSocketClient wsClient;
 
     public McAiFriendMod() {
         this.wsClient = new AiWebSocketClient(DEFAULT_WS_URL, this::handleAiReply);
         MinecraftForge.EVENT_BUS.register(this);
-        LOGGER.info("[McAiFriend] Mod yuklendi (v0.5 - Gercek ServerPlayer Kaya).");
+        LOGGER.info("[McAiFriend] Mod yuklendi (v0.5.1 - Gercek ServerPlayer Kaya).");
     }
 
     @SubscribeEvent
@@ -65,21 +66,21 @@ public class McAiFriendMod {
         this.kayaPlayer = null;
         this.currentServer = null;
         this.respawnCountdownTicks = -1;
+        this.initialSpawnDelayTicks = -1;
     }
 
     @SubscribeEvent
     public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player && !(player instanceof KayaServerPlayer)) {
-            if (currentServer != null) {
-                currentServer.execute(() -> spawnOrTeleportKaya(player, false));
-            }
+        // Giris el sikismasi tamamlandiktan 2 saniye (40 tick) sonra Kaya'yi oyuna sok
+        if (event.getEntity() instanceof ServerPlayer && !(event.getEntity() instanceof KayaServerPlayer)) {
+            this.initialSpawnDelayTicks = 40;
         }
     }
 
     @SubscribeEvent
     public void onLivingDeath(LivingDeathEvent event) {
         if (event.getEntity() instanceof KayaServerPlayer) {
-            this.respawnCountdownTicks = 100; // 5 saniye sonra gercek oyuncu respawn
+            this.respawnCountdownTicks = 100;
             ServerPlayer player = getRealPlayer();
             if (player != null) {
                 String killer = event.getSource().getEntity() != null
@@ -129,6 +130,16 @@ public class McAiFriendMod {
     @SubscribeEvent
     public void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.END || currentServer == null) return;
+
+        if (initialSpawnDelayTicks > 0) {
+            initialSpawnDelayTicks--;
+        } else if (initialSpawnDelayTicks == 0) {
+            initialSpawnDelayTicks = -1;
+            ServerPlayer owner = getRealPlayer();
+            if (owner != null) {
+                spawnOrTeleportKaya(owner, false);
+            }
+        }
 
         if (respawnCountdownTicks > 0) {
             respawnCountdownTicks--;
@@ -211,26 +222,29 @@ public class McAiFriendMod {
 
     private void spawnOrTeleportKaya(ServerPlayer owner, boolean forceTeleport) {
         if (currentServer == null) return;
-        if (kayaPlayer != null && kayaPlayer.isAlive() && currentServer.getPlayerList().getPlayers().contains(kayaPlayer)) {
-            if (forceTeleport) {
-                kayaPlayer.teleportTo(owner.serverLevel(), owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
+        try {
+            if (kayaPlayer != null && kayaPlayer.isAlive() && currentServer.getPlayerList().getPlayers().contains(kayaPlayer)) {
+                if (forceTeleport) {
+                    kayaPlayer.teleportTo(owner.serverLevel(), owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
+                }
+                return;
             }
-            return;
+            if (kayaPlayer != null) {
+                try { currentServer.getPlayerList().remove(kayaPlayer); } catch (Exception ignored) {}
+                kayaPlayer = null;
+            }
+            ServerLevel level = owner.serverLevel();
+            KayaConnection conn = new KayaConnection();
+            KayaServerPlayer kaya = new KayaServerPlayer(currentServer, level);
+            currentServer.getPlayerList().placeNewPlayer(conn, kaya);
+            kaya.connection = new KayaPacketListener(currentServer, conn, kaya);
+            kaya.teleportTo(level, owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
+            attachCallback(kaya);
+            this.kayaPlayer = kaya;
+        } catch (Exception e) {
+            LOGGER.error("[McAiFriend] Kaya oyuna sokulurken hata olustu:", e);
+            owner.sendSystemMessage(Component.literal("[AI] Kaya dogurulurken hata: " + e.getMessage()).withStyle(ChatFormatting.RED));
         }
-        // Eski olu kayit varsa kaldir
-        if (kayaPlayer != null) {
-            try { currentServer.getPlayerList().remove(kayaPlayer); } catch (Exception ignored) {}
-            kayaPlayer = null;
-        }
-        ServerLevel level = owner.serverLevel();
-        KayaConnection conn = new KayaConnection();
-        KayaServerPlayer kaya = new KayaServerPlayer(currentServer, level);
-        currentServer.getPlayerList().placeNewPlayer(conn, kaya);
-        // placeNewPlayer standart listener atar; keep-alive kick olmamasi icin kendi listener'imizla degistiriyoruz
-        kaya.connection = new KayaPacketListener(currentServer, conn, kaya);
-        kaya.teleportTo(level, owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
-        attachCallback(kaya);
-        this.kayaPlayer = kaya;
     }
 
     private void respawnKaya(ServerPlayer owner) {
