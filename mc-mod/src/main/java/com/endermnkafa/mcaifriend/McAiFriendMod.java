@@ -34,21 +34,27 @@ public class McAiFriendMod {
 
     private MinecraftServer currentServer;
     private KayaServerPlayer kayaPlayer;
-    private long lastProactiveMs = 0L;
+
+    // BUG 6 FIX: Ayri cooldown sayaclari (olaylar birbirini susturmaz)
+    private long lastHitByPlayerMs = 0L;
+    private long lastLowHealthMs = 0L;
+    private long lastNightAlertMs = 0L;
+    private long lastAutonomyMs = 0L;
+    private long lastPlayerChatMs = 0L;
+
     private boolean nightAnnounced = false;
     private int tickCounter = 0;
     private int respawnCountdownTicks = -1;
     private int initialSpawnDelayTicks = -1;
     private int autonomyTicks = 0;
     private boolean autonomyEnabled = true;
-    private long lastPlayerChatMs = 0L;
 
     private final AiWebSocketClient wsClient;
 
     public McAiFriendMod() {
         this.wsClient = new AiWebSocketClient(DEFAULT_WS_URL, this::handleAiReply);
         MinecraftForge.EVENT_BUS.register(this);
-        LOGGER.info("[McAiFriend] Mod yuklendi (v0.5.1 - Gercek ServerPlayer Kaya).");
+        LOGGER.info("[McAiFriend] Mod yuklendi (v0.6.1 - Tam Bug Tarama Duzeltmesi).");
     }
 
     @SubscribeEvent
@@ -61,6 +67,11 @@ public class McAiFriendMod {
     public void onServerStopping(ServerStoppingEvent event) {
         if (this.kayaPlayer != null && this.currentServer != null) {
             try {
+                // BUG 8 FIX: Kapanirken 0 canla kaydedilmesini onle
+                if (!this.kayaPlayer.isAlive()) {
+                    this.kayaPlayer.setHealth(this.kayaPlayer.getMaxHealth());
+                    this.kayaPlayer.clearFire();
+                }
                 this.currentServer.getPlayerList().remove(this.kayaPlayer);
             } catch (Exception ignored) {
             }
@@ -74,7 +85,6 @@ public class McAiFriendMod {
 
     @SubscribeEvent
     public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
-        // Giris el sikismasi tamamlandiktan 2 saniye (40 tick) sonra Kaya'yi oyuna sok
         if (event.getEntity() instanceof ServerPlayer && !(event.getEntity() instanceof KayaServerPlayer)) {
             this.initialSpawnDelayTicks = 40;
         }
@@ -82,8 +92,9 @@ public class McAiFriendMod {
 
     @SubscribeEvent
     public void onLivingDeath(LivingDeathEvent event) {
-        if (event.getEntity() instanceof KayaServerPlayer) {
-            this.respawnCountdownTicks = 100;
+        if (event.getEntity() instanceof KayaServerPlayer kaya) {
+            kaya.clearPlan();
+            this.respawnCountdownTicks = 100; // 5 saniye (1 sn olum animasyonu + 4 sn bekleme)
             ServerPlayer player = getRealPlayer();
             if (player != null) {
                 String killer = event.getSource().getEntity() != null
@@ -99,8 +110,8 @@ public class McAiFriendMod {
     public void onLivingHurt(LivingHurtEvent event) {
         long now = System.currentTimeMillis();
         if (event.getEntity() instanceof KayaServerPlayer kaya && event.getSource().getEntity() instanceof ServerPlayer attacker && !(attacker instanceof KayaServerPlayer)) {
-            if ((now - lastProactiveMs) > 15_000L) {
-                lastProactiveMs = now;
+            if (kaya.isAlive() && (now - lastHitByPlayerMs) > 15_000L) {
+                lastHitByPlayerMs = now;
                 JsonObject ctx = WorldStateCollector.collect(attacker, kaya);
                 wsClient.sendGameEvent("kaya_hit_by_player", "Oyuncu sana vurdu! Ona saldirmiyorsun, arkadasca ama dobra tepki ver.", ctx);
             }
@@ -108,8 +119,8 @@ public class McAiFriendMod {
         }
         if (event.getEntity() instanceof ServerPlayer player && !(player instanceof KayaServerPlayer)) {
             float afterHealth = player.getHealth() - event.getAmount();
-            if (afterHealth > 0 && afterHealth <= 10.0F && (now - lastProactiveMs) > 35_000L) {
-                lastProactiveMs = now;
+            if (afterHealth > 0 && afterHealth <= 10.0F && (now - lastLowHealthMs) > 35_000L) {
+                lastLowHealthMs = now;
                 JsonObject ctx = WorldStateCollector.collect(player, kayaPlayer);
                 wsClient.sendGameEvent("player_low_health", "Oyuncu hasar aldi, kalan can: " + Math.round(afterHealth) + "/20. Yakinda dusman varsa hemen attack_hostiles ile yardima kos!", ctx);
             }
@@ -135,7 +146,8 @@ public class McAiFriendMod {
     public void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.END || currentServer == null) return;
 
-        if (kayaPlayer != null && kayaPlayer.isAlive()) {
+        // BUG 1 FIX: Kaya oluyken de (!isRemoved) tick'le ki deathTime 20'ye ulasip cesedi dunyadan silinsin!
+        if (kayaPlayer != null && !kayaPlayer.isRemoved()) {
             kayaPlayer.tickAiAndPhysics();
         }
 
@@ -165,10 +177,10 @@ public class McAiFriendMod {
             if (++autonomyTicks >= 600) {
                 autonomyTicks = 0;
                 long nowMs = System.currentTimeMillis();
-                if ((nowMs - lastPlayerChatMs) > 25_000L && (nowMs - lastProactiveMs) > 25_000L) {
+                if ((nowMs - lastPlayerChatMs) > 25_000L && (nowMs - lastAutonomyMs) > 25_000L) {
                     ServerPlayer pAuto = getRealPlayer();
                     if (pAuto != null) {
-                        lastProactiveMs = nowMs;
+                        lastAutonomyMs = nowMs;
                         wsClient.sendAutonomyTick(WorldStateCollector.collect(pAuto, kayaPlayer));
                     }
                 }
@@ -184,8 +196,8 @@ public class McAiFriendMod {
         if (dayTime >= 12500L && dayTime <= 13500L && !nightAnnounced) {
             nightAnnounced = true;
             long now = System.currentTimeMillis();
-            if ((now - lastProactiveMs) > 60_000L) {
-                lastProactiveMs = now;
+            if ((now - lastNightAlertMs) > 60_000L) {
+                lastNightAlertMs = now;
                 JsonObject ctx = WorldStateCollector.collect(player, kayaPlayer);
                 wsClient.sendGameEvent("night_approaching", "Hava kararmaya basladi, gece yaklasiyor.", ctx);
             }
@@ -211,7 +223,11 @@ public class McAiFriendMod {
                 }))
                 .then(Commands.literal("spawn").executes(ctx -> {
                     ServerPlayer player = ctx.getSource().getPlayerOrException();
-                    spawnOrTeleportKaya(player, true);
+                    if (kayaPlayer != null && !kayaPlayer.isAlive()) {
+                        respawnKaya(player);
+                    } else {
+                        spawnOrTeleportKaya(player, true);
+                    }
                     ctx.getSource().sendSuccess(() -> Component.literal("[AI] Kaya yanina geldi!").withStyle(ChatFormatting.AQUA), false);
                     return 1;
                 }))
@@ -254,12 +270,12 @@ public class McAiFriendMod {
         try {
             if (kayaPlayer != null && kayaPlayer.isAlive() && currentServer.getPlayerList().getPlayers().contains(kayaPlayer)) {
                 if (forceTeleport) {
+                    kayaPlayer.fallDistance = 0.0F;
                     kayaPlayer.teleportTo(owner.serverLevel(), owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
                 }
                 return;
             }
             if (kayaPlayer != null) {
-                // Disk'e 0 can ile kaydedilmesini onle
                 kayaPlayer.setHealth(kayaPlayer.getMaxHealth());
                 kayaPlayer.clearFire();
                 try { currentServer.getPlayerList().remove(kayaPlayer); } catch (Exception ignored) {}
@@ -270,9 +286,9 @@ public class McAiFriendMod {
             KayaServerPlayer kaya = new KayaServerPlayer(currentServer, level);
             currentServer.getPlayerList().placeNewPlayer(conn, kaya);
             kaya.connection = new KayaPacketListener(currentServer, conn, kaya);
-            // Eski kayittan 0 can yuklendiyse bile tam canla canlandir
             kaya.setHealth(kaya.getMaxHealth());
             kaya.getFoodData().setFoodLevel(20);
+            kaya.fallDistance = 0.0F;
             kaya.clearFire();
             kaya.removeAllEffects();
             kaya.teleportTo(level, owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
@@ -286,6 +302,8 @@ public class McAiFriendMod {
 
     private void respawnKaya(ServerPlayer owner) {
         if (currentServer == null) return;
+        // BUG 3 FIX: Cift respawn'i engellemek icin sayaci her zaman sifirla
+        this.respawnCountdownTicks = -1;
         if (kayaPlayer != null) {
             kayaPlayer.reviveAt(owner.serverLevel(), owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot());
             return;
@@ -313,16 +331,15 @@ public class McAiFriendMod {
         ServerPlayer owner = getRealPlayer();
         if (owner == null) return;
 
-        if (steps.size() == 1 && "respawn".equals(steps.get(0).get("action").getAsString())) {
-            respawnCountdownTicks = -1;
+        boolean asksRespawn = steps.stream().anyMatch(s -> "respawn".equals(s.has("action") ? s.get("action").getAsString() : ""));
+        if (asksRespawn) {
             respawnKaya(owner);
+            if (steps.size() == 1) return;
+        }
+        // BUG 3 FIX: Olum animasyonu devam ediyorsa baska eylem geldiginde zorla canlandirma (respawn haric)
+        if (kayaPlayer == null || !kayaPlayer.isAlive()) {
             return;
         }
-        if (kayaPlayer == null || !kayaPlayer.isAlive()) {
-            respawnKaya(owner);
-        }
-        if (kayaPlayer != null) {
-            kayaPlayer.enqueueSteps(steps);
-        }
+        kayaPlayer.enqueueSteps(steps);
     }
 }

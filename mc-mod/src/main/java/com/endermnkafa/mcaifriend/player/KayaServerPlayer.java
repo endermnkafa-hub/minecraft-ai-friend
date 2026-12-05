@@ -11,10 +11,9 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -40,11 +39,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 
-/**
- * Gercek bir Minecraft ServerPlayer olarak dunyaya katilan AI takim arkadasi.
- * Tab listesinde gorunur, tum moblar (vanilla + modlu) tarafindan gercek oyuncu olarak hedeflenir,
- * gercek oyuncu envanteri, acligi, zirhi ve fizigi ile oynar.
- */
 public class KayaServerPlayer extends ServerPlayer {
     public enum Mode {
         FOLLOW, STAY, ROAM, ATTACK_HOSTILES, EXECUTING_PLAN
@@ -80,12 +74,27 @@ public class KayaServerPlayer extends ServerPlayer {
         return true;
     }
 
+    @Override
+    public boolean hurt(DamageSource source, float amount) {
+        // BUG 1 FIX: Oluyken veya olme animasyonundayken asla tekrar hasar alma / hedef olma
+        if (this.isDeadOrDying() || this.isRemoved()) {
+            return false;
+        }
+        return super.hurt(source, amount);
+    }
+
     public void reviveAt(ServerLevel targetLevel, double x, double y, double z, float yRot) {
+        // BUG 2 & 4 FIX: Olum, dusme mesafesi, ates, bogulma ve boyut durumunu eksiksiz sifirla
         this.dead = false;
         this.deathTime = 0;
+        this.fallDistance = 0.0F;
         this.revive();
+        if (this.level() != targetLevel) {
+            this.setServerLevel(targetLevel);
+        }
         this.setHealth(this.getMaxHealth());
         this.getFoodData().setFoodLevel(20);
+        this.setAirSupply(this.getMaxAirSupply());
         this.clearFire();
         this.removeAllEffects();
         this.setDeltaMovement(Vec3.ZERO);
@@ -130,7 +139,7 @@ public class KayaServerPlayer extends ServerPlayer {
         }
     }
 
-    private void clearPlan() {
+    public void clearPlan() {
         this.stepQueue.clear();
         this.activeStep = null;
         this.targetBlockPos = null;
@@ -154,17 +163,26 @@ public class KayaServerPlayer extends ServerPlayer {
     }
 
     /**
-     * Her sunucu tick'inde KayaPacketListener tarafindan cagirilir.
+     * BUG 1 FIX: Oluyken de doTick() calismali ki deathTime 20'ye ulasip ceset dunyadan silinsin!
      */
     public void tickAiAndPhysics() {
+        if (this.isRemoved()) {
+            return;
+        }
+
         if (!this.isAlive()) {
+            this.xxa = 0.0F;
+            this.zza = 0.0F;
+            this.setJumping(false);
+            this.doTick();
             return;
         }
 
         if (attackCooldownTicks > 0) attackCooldownTicks--;
-        if (this.getHealth() <= 8.0F && this.tickCount % 20 == 0) { tryEatAnyFood(); }
+        if (this.getHealth() <= 8.0F && this.tickCount % 20 == 0) {
+            tryEatAnyFood();
+        }
 
-        // Varsayilan durma girdisi
         this.xxa = 0.0F;
         this.zza = 0.0F;
         this.setJumping(false);
@@ -177,7 +195,6 @@ public class KayaServerPlayer extends ServerPlayer {
             case STAY -> { /* yerinde bekle */ }
         }
 
-        // Gercek ServerPlayer tick'i (yercekimi, carpma, aclik, iyilesme, yerden esya toplama)
         this.doTick();
     }
 
@@ -241,6 +258,7 @@ public class KayaServerPlayer extends ServerPlayer {
         if (owner == null) return;
         double dist = this.distanceTo(owner);
         if (dist > 32.0D) {
+            this.fallDistance = 0.0F;
             this.teleportTo(owner.serverLevel(), owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
             return;
         }
@@ -259,7 +277,7 @@ public class KayaServerPlayer extends ServerPlayer {
 
     private void tickAttackHostiles() {
         AABB box = this.getBoundingBox().inflate(24.0D);
-        List<Monster> monsters = this.level().getEntitiesOfClass(Monster.class, box);
+        List<Monster> monsters = this.level().getEntitiesOfClass(Monster.class, box, m -> m.isAlive() && !m.isRemoved());
         monsters.sort(Comparator.comparingDouble(m -> m.distanceToSqr(this)));
         if (monsters.isEmpty()) {
             this.mode = Mode.FOLLOW;
@@ -306,6 +324,7 @@ public class KayaServerPlayer extends ServerPlayer {
             case "come_here" -> {
                 ServerPlayer owner = findRealPlayer();
                 if (owner != null && this.distanceTo(owner) > 12.0F) {
+                    this.fallDistance = 0.0F;
                     this.teleportTo(owner.serverLevel(), owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
                 }
                 activeStep = null;
@@ -357,9 +376,10 @@ public class KayaServerPlayer extends ServerPlayer {
     }
 
     private void tickGatherBlock(ServerLevel level, String target) {
-        if (stepTicks > 400) {
-            reportResult(false, "'" + target + "' toplarken zaman asimi oldu.");
-            activeStep = null;
+        if (stepTicks > 240) {
+            reportResult(false, "'" + target + "' toplarken ulasilamadi.");
+            clearPlan();
+            this.mode = Mode.FOLLOW;
             return;
         }
         if (targetBlockPos == null || !matchesBlockQuery(level.getBlockState(targetBlockPos), target)) {
@@ -376,7 +396,7 @@ public class KayaServerPlayer extends ServerPlayer {
         double distSq = this.distanceToSqr(targetBlockPos.getX() + 0.5D, targetBlockPos.getY() + 0.5D, targetBlockPos.getZ() + 0.5D);
         lookAndWalkToward(targetBlockPos.getX() + 0.5D, targetBlockPos.getY(), targetBlockPos.getZ() + 0.5D, 2.8F);
 
-        if (distSq <= 12.25D) { // 3.5 blok erisim
+        if (distSq <= 16.0D) { // 4 blok gercek oyuncu erisimi
             this.zza = 0.0F;
             equipBestToolFor(level.getBlockState(targetBlockPos));
             breakTicks++;
@@ -386,13 +406,14 @@ public class KayaServerPlayer extends ServerPlayer {
                 stepCountLeft--;
                 targetBlockPos = null;
                 breakTicks = 0;
+                stepTicks = 0;
                 if (stepCountLeft <= 0) activeStep = null;
             }
         }
     }
 
     private void tickInteractBlock(ServerLevel level, String target) {
-        if (stepTicks > 200) {
+        if (stepTicks > 160) {
             reportResult(false, "'" + target + "' ile etkilesime gecilemedi.");
             activeStep = null;
             return;
@@ -407,7 +428,7 @@ public class KayaServerPlayer extends ServerPlayer {
         }
         double distSq = this.distanceToSqr(targetBlockPos.getX() + 0.5D, targetBlockPos.getY() + 0.5D, targetBlockPos.getZ() + 0.5D);
         lookAndWalkToward(targetBlockPos.getX() + 0.5D, targetBlockPos.getY(), targetBlockPos.getZ() + 0.5D, 2.8F);
-        if (distSq <= 12.25D) {
+        if (distSq <= 16.0D) {
             this.zza = 0.0F;
             this.swing(InteractionHand.MAIN_HAND);
             BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(targetBlockPos), Direction.UP, targetBlockPos, false);
@@ -417,7 +438,7 @@ public class KayaServerPlayer extends ServerPlayer {
     }
 
     private void tickSmeltInFurnace(ServerLevel level, String inputItem, String fuelItem) {
-        if (stepTicks > 200) {
+        if (stepTicks > 160) {
             reportResult(false, "Firina ulasilamadi.");
             activeStep = null;
             return;
@@ -432,17 +453,15 @@ public class KayaServerPlayer extends ServerPlayer {
         }
         double distSq = this.distanceToSqr(targetBlockPos.getX() + 0.5D, targetBlockPos.getY() + 0.5D, targetBlockPos.getZ() + 0.5D);
         lookAndWalkToward(targetBlockPos.getX() + 0.5D, targetBlockPos.getY(), targetBlockPos.getZ() + 0.5D, 2.8F);
-        if (distSq > 12.25D) return;
+        if (distSq > 16.0D) return;
 
         this.zza = 0.0F;
         BlockEntity be = level.getBlockEntity(targetBlockPos);
         if (be instanceof AbstractFurnaceBlockEntity furnace) {
             this.swing(InteractionHand.MAIN_HAND);
             ItemStack out = furnace.getItem(2);
-            if (!out.isEmpty()) {
-                if (this.getInventory().add(out.copy())) {
-                    furnace.setItem(2, ItemStack.EMPTY);
-                }
+            if (!out.isEmpty() && this.getInventory().add(out.copy())) {
+                furnace.setItem(2, ItemStack.EMPTY);
             }
             if (!inputItem.isEmpty()) {
                 ItemStack inStack = takeFromInventory(inputItem, 8);
@@ -649,8 +668,9 @@ public class KayaServerPlayer extends ServerPlayer {
         BlockPos origin = this.blockPosition();
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
+        // BUG 5 FIX: dy -2..+3 erisilebilir yukseklikle sinirla (5 blok yukariya bakip takilmasin)
         for (int dx = -radius; dx <= radius; dx++) {
-            for (int dy = -3; dy <= 5; dy++) {
+            for (int dy = -2; dy <= 3; dy++) {
                 for (int dz = -radius; dz <= radius; dz++) {
                     BlockPos p = origin.offset(dx, dy, dz);
                     if (matchesBlockQuery(level.getBlockState(p), query)) {

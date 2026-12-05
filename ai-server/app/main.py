@@ -229,40 +229,45 @@ async def minecraft_ws(ws: WebSocket) -> None:
     try:
         while True:
             raw = await ws.receive_text()
-            data = json.loads(raw)
-            msg_type = data.get("type")
+            try:
+                data = json.loads(raw)
+                msg_type = data.get("type")
 
-            if msg_type == "ping":
-                await ws.send_json({"type": "pong"})
-            elif msg_type == "player_chat":
-                resp = await handle_player_message(
-                    sender=data.get("sender", "Oyuncu"),
-                    message=data.get("message", ""),
-                    game_context=data.get("game_context"),
-                )
-                await ws.send_json({"type": "ai_chat", **resp})
-            elif msg_type == "game_event":
-                resp = await handle_game_event(
-                    event_name=data.get("event", "unknown"),
-                    detail=data.get("detail", ""),
-                    game_context=data.get("game_context"),
-                )
-                await ws.send_json({"type": "ai_chat", **resp})
-            elif msg_type == "autonomy_tick":
-                resp = await handle_autonomy_tick(game_context=data.get("game_context"))
-                if resp.get("reply") or resp.get("steps"):
-                    await ws.send_json({"type": "ai_chat", **resp})
-            elif msg_type == "action_result":
-                ok = bool(data.get("success", False))
-                detail = str(data.get("detail") or "")
-                if not ok and detail:
-                    resp = await handle_game_event(
-                        event_name="action_failed",
-                        detail=f"Yaptigin eylem basarisiz oldu: {detail}. Bunu durustce soyle ve gerekiyorsa baska plan yap.",
+                if msg_type == "ping":
+                    await ws.send_json({"type": "pong"})
+                elif msg_type == "player_chat":
+                    resp = await handle_player_message(
+                        sender=data.get("sender", "Oyuncu"),
+                        message=data.get("message", ""),
                         game_context=data.get("game_context"),
                     )
                     await ws.send_json({"type": "ai_chat", **resp})
-            else:
-                await ws.send_json({"type": "error", "detail": f"Bilinmeyen mesaj tipi: {msg_type}"})
+                elif msg_type == "game_event":
+                    resp = await handle_game_event(
+                        event_name=data.get("event", "unknown"),
+                        detail=data.get("detail", ""),
+                        game_context=data.get("game_context"),
+                    )
+                    await ws.send_json({"type": "ai_chat", **resp})
+                elif msg_type == "autonomy_tick":
+                    resp = await handle_autonomy_tick(game_context=data.get("game_context"))
+                    if resp.get("reply") or resp.get("steps"):
+                        await ws.send_json({"type": "ai_chat", **resp})
+                elif msg_type == "action_result":
+                    ok = bool(data.get("success", False))
+                    detail = str(data.get("detail") or "")
+                    if not ok and detail:
+                        resp = await handle_game_event(
+                            event_name="action_failed",
+                            detail=f"Yaptigin eylem basarisiz oldu: {detail}. Bunu durustce soyle ve gerekiyorsa baska plan yap.",
+                            game_context=data.get("game_context"),
+                        )
+                        await ws.send_json({"type": "ai_chat", **resp})
+                else:
+                    await ws.send_json({"type": "error", "detail": f"Bilinmeyen mesaj tipi: {msg_type}"})
+            except WebSocketDisconnect:
+                raise
+            except Exception as exc:
+                print(f"[WS HATA] {exc}")
     except WebSocketDisconnect:
         pass
