@@ -12,7 +12,9 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -53,6 +55,7 @@ public class KayaServerPlayer extends ServerPlayer {
 
     private JsonObject activeStep;
     private BlockPos targetBlockPos;
+    private LivingEntity huntTarget;
     private Vec3 roamTarget;
     private int stepCountLeft = 0;
     private int stepTicks = 0;
@@ -143,6 +146,7 @@ public class KayaServerPlayer extends ServerPlayer {
         this.stepQueue.clear();
         this.activeStep = null;
         this.targetBlockPos = null;
+        this.huntTarget = null;
         this.stepCountLeft = 0;
         this.stepTicks = 0;
         this.breakTicks = 0;
@@ -371,6 +375,7 @@ public class KayaServerPlayer extends ServerPlayer {
             case "interact_block" -> tickInteractBlock(serverLevel, getStr(activeStep, "target"));
             case "smelt" -> tickSmeltInFurnace(serverLevel, getStr(activeStep, "item"), getStr(activeStep, "fuel"));
             case "gather" -> tickGatherBlock(serverLevel, getStr(activeStep, "target"));
+            case "hunt" -> tickHuntEntity(serverLevel, getStr(activeStep, "target"));
             default -> activeStep = null;
         }
     }
@@ -383,7 +388,7 @@ public class KayaServerPlayer extends ServerPlayer {
             return;
         }
         if (targetBlockPos == null || !matchesBlockQuery(level.getBlockState(targetBlockPos), target)) {
-            targetBlockPos = findNearestMatchingBlock(level, target, 18);
+            targetBlockPos = findNearestMatchingBlock(level, target, 28);
             if (targetBlockPos == null) {
                 reportResult(false, "Yakinda '" + target + "' blogu bulunamadi.");
                 clearPlan();
@@ -654,14 +659,80 @@ public class KayaServerPlayer extends ServerPlayer {
 
     private boolean matchesBlockQuery(BlockState state, String query) {
         if (state.isAir() || query == null || query.isBlank()) return false;
-        String q = query.toLowerCase().replace(" ", "_");
-        if (q.equals("logs") || q.equals("log") || q.equals("wood") || q.equals("tree") || q.equals("odun")) {
+        String q = query.toLowerCase().replace(" ", "_")
+                .replace("ğ", "g").replace("ü", "u").replace("ş", "s")
+                .replace("ı", "i").replace("ö", "o").replace("ç", "c");
+        if (q.equals("logs") || q.equals("log") || q.equals("wood") || q.equals("tree")
+                || q.equals("odun") || q.equals("agac") || q.endsWith("_log") || q.contains("log")) {
             return state.is(BlockTags.LOGS);
         }
         ResourceLocation key = ForgeRegistries.BLOCKS.getKey(state.getBlock());
         String id = key != null ? key.toString().toLowerCase() : "";
         String path = key != null ? key.getPath().toLowerCase() : "";
         return path.equals(q) || id.equals(q) || path.contains(q);
+    }
+
+    private void tickHuntEntity(ServerLevel level, String targetQuery) {
+        if (stepTicks > 300) {
+            reportResult(false, "'" + targetQuery + "' avlanirken zaman asimi oldu.");
+            clearPlan();
+            this.mode = Mode.FOLLOW;
+            return;
+        }
+        if (huntTarget == null || !huntTarget.isAlive() || huntTarget.isRemoved()) {
+            huntTarget = findNearestMatchingEntity(level, targetQuery, 28);
+            if (huntTarget == null) {
+                reportResult(false, "Yakinda '" + targetQuery + "' bulunamadi.");
+                clearPlan();
+                this.mode = Mode.FOLLOW;
+                return;
+            }
+        }
+        equipBestWeapon();
+        lookAndWalkToward(huntTarget.getX(), huntTarget.getY(), huntTarget.getZ(), 2.1F);
+        if (this.distanceTo(huntTarget) <= 3.5F && attackCooldownTicks <= 0 && huntTarget.invulnerableTime <= 2) {
+            this.swing(InteractionHand.MAIN_HAND);
+            this.attack(huntTarget);
+            attackCooldownTicks = 12;
+            if (!huntTarget.isAlive()) {
+                stepCountLeft--;
+                huntTarget = null;
+                stepTicks = 0;
+                if (stepCountLeft <= 0) {
+                    activeStep = null;
+                }
+            }
+        }
+    }
+
+    private LivingEntity findNearestMatchingEntity(ServerLevel level, String query, int radius) {
+        String q = normalizeTr(query);
+        AABB box = this.getBoundingBox().inflate(radius);
+        List<LivingEntity> candidates = level.getEntitiesOfClass(LivingEntity.class, box, e ->
+                e != this && !(e instanceof Player) && e.isAlive() && !e.isRemoved() && matchesEntityQuery(e, q));
+        candidates.sort(Comparator.comparingDouble(e -> e.distanceToSqr(this)));
+        return candidates.isEmpty() ? null : candidates.get(0);
+    }
+
+    private boolean matchesEntityQuery(LivingEntity e, String q) {
+        ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(e.getType());
+        String path = key != null ? key.getPath().toLowerCase() : "";
+        if (q.contains("koyun") || q.contains("sheep") || q.contains("yun")) return path.contains("sheep");
+        if (q.contains("inek") || q.contains("cow")) return path.contains("cow");
+        if (q.contains("domuz") || q.contains("pig")) return path.contains("pig");
+        if (q.contains("tavuk") || q.contains("chicken")) return path.contains("chicken");
+        if (q.contains("zombi") || q.contains("zombie")) return path.contains("zombie");
+        if (q.contains("iskelet") || q.contains("skeleton")) return path.contains("skeleton");
+        if (q.contains("orumcek") || q.contains("spider")) return path.contains("spider");
+        if (q.contains("creeper")) return path.contains("creeper");
+        return path.equals(q) || path.contains(q);
+    }
+
+    private static String normalizeTr(String s) {
+        if (s == null) return "";
+        return s.toLowerCase().replace(" ", "_")
+                .replace("ğ", "g").replace("ü", "u").replace("ş", "s")
+                .replace("ı", "i").replace("ö", "o").replace("ç", "c");
     }
 
     private BlockPos findNearestMatchingBlock(ServerLevel level, String query, int radius) {

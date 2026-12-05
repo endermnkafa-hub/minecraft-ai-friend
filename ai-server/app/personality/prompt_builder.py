@@ -9,6 +9,7 @@ VALID_STEP_ACTIONS = (
     "come_here",
     "respawn",
     "attack_hostiles",
+    "hunt",
     "gather",
     "craft",
     "place_block",
@@ -25,6 +26,7 @@ def _summarize_game_context(ctx: dict[str, Any]) -> str:
     w = ctx.get("world") or {}
     k = ctx.get("kaya") or {}
     mobs = ctx.get("nearby_hostiles") or []
+    animals = ctx.get("nearby_animals") or []
 
     parts = []
     if p:
@@ -37,11 +39,16 @@ def _summarize_game_context(ctx: dict[str, Any]) -> str:
     if w:
         phase = w.get("time_phase", "gunduz")
         rain = "yagmurlu" if w.get("is_raining") else "acik"
-        parts.append(f"Zaman/Hava: {phase}, {rain}.")
+        tree_d = w.get("nearest_tree_dist", -1)
+        tree_str = f"en yakin agac {tree_d}m uzakta" if tree_d >= 0 else "24m icinde agac yok"
+        parts.append(f"Zaman/Hava: {phase}, {rain}, {tree_str}.")
 
     if mobs:
         mob_str = ", ".join(f"{m.get('type')} ({m.get('distance')}m)" for m in mobs[:3])
         parts.append(f"Yakindaki dusmanlar: {mob_str}.")
+    if animals:
+        anim_str = ", ".join(f"{a.get('type')} ({a.get('distance')}m)" for a in animals[:4])
+        parts.append(f"Yakindaki hayvanlar: {anim_str}.")
 
     if k:
         if k.get("present"):
@@ -120,6 +127,7 @@ def build_system_prompt(
         lines.append('{"reply": "1-2 cumle dogal Turkce cevap (sessiz kalacaksan bos string)", "steps": [ ... ]}')
         lines.append("Sadece sohbet ediyorsan steps bos dizi [] olsun. Bir gorev yapacaksan atomik adimlari sirayla yaz (en fazla 6 adim):")
         lines.append('- {"action": "gather", "target": "logs|stone|iron_ore|coal_ore|dirt|<blok_id>", "count": 4}')
+        lines.append('- {"action": "hunt", "target": "sheep|cow|pig|chicken|zombie|<canli_id>", "count": 1} (yun veya et icin hayvan/mob avla)')
         lines.append('- {"action": "craft", "item": "oak_planks|stick|wooden_sword|wooden_pickaxe|stone_pickaxe|crafting_table|torch|<esya_id>", "count": 1}')
         lines.append('- {"action": "place_block", "item": "dirt|cobblestone|crafting_table|torch|<blok_id>", "dx": 1, "dy": 0, "dz": 0}')
         lines.append('- {"action": "interact_block", "target": "furnace|door|lever|button|chest|crafting_table|<blok_id>"}')

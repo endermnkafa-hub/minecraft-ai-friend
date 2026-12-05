@@ -340,6 +340,8 @@ public class McAiFriendMod {
         if (kayaPlayer == null || !kayaPlayer.isAlive()) {
             return;
         }
+        String summary = steps.stream().map(s -> s.has("action") ? s.get("action").getAsString() : "?").reduce((a, b) -> a + " -> " + b).orElse("");
+        owner.sendSystemMessage(Component.literal("[Kaya gorev] " + summary).withStyle(ChatFormatting.DARK_GRAY));
         kayaPlayer.enqueueSteps(steps);
     }
 }
