@@ -4,13 +4,17 @@ import com.endermnkafa.mcaifriend.entity.KayaEntity;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
+import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
 public class WorldStateCollector {
 
@@ -26,14 +30,7 @@ public class WorldStateCollector {
         pObj.addProperty("health", Math.round(player.getHealth() * 10.0) / 10.0);
         pObj.addProperty("max_health", Math.round(player.getMaxHealth() * 10.0) / 10.0);
         pObj.addProperty("food", player.getFoodData().getFoodLevel());
-        pObj.addProperty("x", pos.getX());
-        pObj.addProperty("y", pos.getY());
-        pObj.addProperty("z", pos.getZ());
-
-        String biomeKey = level.getBiome(pos).unwrapKey()
-                .map(k -> k.location().getPath())
-                .orElse("unknown");
-        pObj.addProperty("biome", biomeKey);
+        pObj.addProperty("biome", level.getBiome(pos).unwrapKey().map(k -> k.location().getPath()).orElse("unknown"));
         root.add("player", pObj);
 
         JsonObject wObj = new JsonObject();
@@ -41,7 +38,6 @@ public class WorldStateCollector {
         String phase = dayTime < 12000L ? "gunduz" : (dayTime < 13500L ? "gun_batimi" : "gece");
         wObj.addProperty("time_phase", phase);
         wObj.addProperty("is_raining", level.isRaining());
-        wObj.addProperty("dimension", level.dimension().location().getPath());
         root.add("world", wObj);
 
         AABB box = player.getBoundingBox().inflate(20.0D);
@@ -63,6 +59,20 @@ public class WorldStateCollector {
             kObj.addProperty("health", Math.round(kaya.getHealth() * 10.0) / 10.0);
             kObj.addProperty("distance_to_player", Math.round(kaya.distanceTo(player)));
             kObj.addProperty("mode", kaya.getModeNameTr());
+
+            ItemStack hand = kaya.getMainHandItem();
+            if (hand.isEmpty()) {
+                kObj.addProperty("main_hand", "bos");
+            } else {
+                ResourceLocation key = ForgeRegistries.ITEMS.getKey(hand.getItem());
+                kObj.addProperty("main_hand", key != null ? key.getPath() : hand.getHoverName().getString());
+            }
+
+            JsonObject invObj = new JsonObject();
+            for (Map.Entry<String, Integer> e : kaya.getInventorySummary().entrySet()) {
+                invObj.addProperty(e.getKey(), e.getValue());
+            }
+            kObj.add("inventory", invObj);
         } else {
             kObj.addProperty("present", false);
         }
