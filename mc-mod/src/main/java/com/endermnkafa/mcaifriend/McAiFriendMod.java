@@ -131,6 +131,10 @@ public class McAiFriendMod {
     public void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.END || currentServer == null) return;
 
+        if (kayaPlayer != null && kayaPlayer.isAlive()) {
+            kayaPlayer.tickAiAndPhysics();
+        }
+
         if (initialSpawnDelayTicks > 0) {
             initialSpawnDelayTicks--;
         } else if (initialSpawnDelayTicks == 0) {

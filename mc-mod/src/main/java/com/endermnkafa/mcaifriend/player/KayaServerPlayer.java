@@ -68,6 +68,12 @@ public class KayaServerPlayer extends ServerPlayer {
     public KayaServerPlayer(MinecraftServer server, ServerLevel level) {
         super(server, level, new GameProfile(PLAYER_UUID, PLAYER_NAME));
         this.setGameMode(GameType.SURVIVAL);
+        this.spawnInvulnerableTime = 0;
+    }
+
+    @Override
+    public boolean isEffectiveAi() {
+        return true;
     }
 
     public void setActionResultCallback(BiConsumer<Boolean, String> cb) {
