@@ -27,7 +27,7 @@ memory_store = MemoryStore(db_path)
 wiki_client = WikiResearchClient(db_path)
 ollama = OllamaClient(cfg.ollama)
 
-app = FastAPI(title="Minecraft AI Friend Server", version="0.2.0")
+app = FastAPI(title="Minecraft AI Friend Server", version="0.3.0")
 
 
 class ChatRequest(BaseModel):
@@ -84,7 +84,10 @@ async def handle_player_message(
     if clean_msg.lower().startswith("!wiki "):
         topic = clean_msg[6:].strip()
         wiki_context = await wiki_client.lookup(topic)
-        clean_msg = f"Minecraft Wiki'ye bakip su konuyu kisaca acikla: {topic}"
+        clean_msg = (
+            f"Wiki bilgisini kullanarak '{topic}' hakkinda arkadasinla konusur gibi "
+            f"1-2 dogal cumleyle bilgi ver (ansiklopedi okur gibi degil)."
+        )
 
     state = memory_store.get_character_state()
     relevant = memory_store.search_memories(
@@ -124,6 +127,37 @@ async def handle_player_message(
             "eval_tokens": result.eval_tokens,
             "memories_used": len(relevant),
         },
+    }
+
+
+async def handle_game_event(
+    event_name: str,
+    detail: str,
+    game_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    state = memory_store.get_character_state()
+    system_prompt = build_system_prompt(
+        core=core_personality,
+        character_state=state,
+        relevant_memories=[],
+        game_context=game_context,
+    )
+    prompt = (
+        f"[OYUN OLAYI: {event_name}] {detail}. "
+        "Oyuncu sana bir sey yazmadi; sen yaninda yuruyen takim arkadasi olarak "
+        "kendi inisiyatifinle 1-2 kisa, dogal cumle soyle (uyari, fikir veya yorum)."
+    )
+    result = await ollama.chat(
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ],
+        think=False,
+    )
+    memory_store.log_message("assistant", core_personality.get("name", "Kaya"), result.content)
+    return {
+        "ai_name": core_personality.get("name", "Kaya"),
+        "reply": result.content,
     }
 
 
@@ -174,7 +208,6 @@ async def create_memory(req: MemoryCreateRequest) -> dict[str, Any]:
 
 @app.websocket("/ws/minecraft")
 async def minecraft_ws(ws: WebSocket) -> None:
-    """Forge 1.20.1 kopru modu icin cift yonlu JSON WebSocket ucu."""
     await ws.accept()
     try:
         while True:
@@ -188,6 +221,13 @@ async def minecraft_ws(ws: WebSocket) -> None:
                 resp = await handle_player_message(
                     sender=data.get("sender", "Oyuncu"),
                     message=data.get("message", ""),
+                    game_context=data.get("game_context"),
+                )
+                await ws.send_json({"type": "ai_chat", **resp})
+            elif msg_type == "game_event":
+                resp = await handle_game_event(
+                    event_name=data.get("event", "unknown"),
+                    detail=data.get("detail", ""),
                     game_context=data.get("game_context"),
                 )
                 await ws.send_json({"type": "ai_chat", **resp})

@@ -13,10 +13,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
-/**
- * Java 17 yerlesik WebSocket istemcisi (ekstra kutuphane bagimliligi yok).
- * Minecraft ana tick thread'ini asla bloklamaz.
- */
 public class AiWebSocketClient {
     private static final Logger LOGGER = LogUtils.getLogger();
 
@@ -44,7 +40,6 @@ public class AiWebSocketClient {
         if (isConnected() || !connecting.compareAndSet(false, true)) {
             return;
         }
-        LOGGER.info("[McAiFriend] AI sunucusuna baglaniliyor: {}", serverUri);
         httpClient.newWebSocketBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .buildAsync(serverUri, new Listener())
@@ -71,7 +66,7 @@ public class AiWebSocketClient {
         }
     }
 
-    public boolean sendPlayerChat(String sender, String message) {
+    public boolean sendPlayerChat(String sender, String message, JsonObject gameContext) {
         if (!isConnected()) {
             connectAsync();
             return false;
@@ -80,12 +75,32 @@ public class AiWebSocketClient {
         payload.addProperty("type", "player_chat");
         payload.addProperty("sender", sender);
         payload.addProperty("message", message);
+        if (gameContext != null) {
+            payload.add("game_context", gameContext);
+        }
+        return sendRaw(payload);
+    }
 
+    public boolean sendGameEvent(String eventName, String detail, JsonObject gameContext) {
+        if (!isConnected()) {
+            return false;
+        }
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "game_event");
+        payload.addProperty("event", eventName);
+        payload.addProperty("detail", detail);
+        if (gameContext != null) {
+            payload.add("game_context", gameContext);
+        }
+        return sendRaw(payload);
+    }
+
+    private boolean sendRaw(JsonObject payload) {
         try {
             webSocket.sendText(payload.toString(), true);
             return true;
         } catch (Exception e) {
-            LOGGER.warn("[McAiFriend] Mesaj gonderilemedi: {}", e.getMessage());
+            LOGGER.warn("[McAiFriend] Veri gonderilemedi: {}", e.getMessage());
             this.webSocket = null;
             return false;
         }
@@ -113,14 +128,12 @@ public class AiWebSocketClient {
 
         @Override
         public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
-            LOGGER.info("[McAiFriend] AI sunucu baglantisi kapandi ({}): {}", statusCode, reason);
             AiWebSocketClient.this.webSocket = null;
             return null;
         }
 
         @Override
         public void onError(WebSocket ws, Throwable error) {
-            LOGGER.warn("[McAiFriend] WebSocket hatasi: {}", error.getMessage());
             AiWebSocketClient.this.webSocket = null;
         }
     }
