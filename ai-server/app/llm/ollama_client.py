@@ -53,6 +53,7 @@ class OllamaClient:
         messages: list[dict[str, str]],
         think: bool | None = None,
         temperature: float | None = None,
+        json_mode: bool = False,
     ) -> ChatResult:
         use_think = self.config.think_in_chat if think is None else think
         payload: dict[str, Any] = {
@@ -65,8 +66,11 @@ class OllamaClient:
                 "num_ctx": self.config.num_ctx,
                 "temperature": self.config.temperature if temperature is None else temperature,
                 "top_p": self.config.top_p,
+                "repeat_penalty": self.config.repeat_penalty,
             },
         }
+        if json_mode:
+            payload["format"] = "json"
 
         t0 = time.perf_counter()
         async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:

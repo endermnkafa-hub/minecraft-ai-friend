@@ -11,10 +11,11 @@ class ServerConfig(BaseModel):
 
 class OllamaConfig(BaseModel):
     base_url: str = "http://127.0.0.1:11434"
-    model: str = "qwen3.5:9b"
+    model: str = "gemma4:12b"
     num_ctx: int = 8192
-    temperature: float = 0.75
+    temperature: float = 0.65
     top_p: float = 0.9
+    repeat_penalty: float = 1.15
     keep_alive: str = "10m"
     timeout_seconds: int = 90
     think_in_chat: bool = False
@@ -22,8 +23,8 @@ class OllamaConfig(BaseModel):
 
 class MemoryConfig(BaseModel):
     db_path: str = "data/memory.db"
-    recent_messages_limit: int = 12
-    retrieved_memories_limit: int = 6
+    recent_messages_limit: int = 10
+    retrieved_memories_limit: int = 5
     auto_extract_memories: bool = True
 
 

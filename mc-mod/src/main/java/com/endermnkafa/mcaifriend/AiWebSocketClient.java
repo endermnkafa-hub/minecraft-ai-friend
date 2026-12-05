@@ -11,21 +11,25 @@ import java.net.http.WebSocket;
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BiConsumer;
 
 public class AiWebSocketClient {
     private static final Logger LOGGER = LogUtils.getLogger();
 
+    @FunctionalInterface
+    public interface AiReplyHandler {
+        void onReply(String aiName, String reply, String action);
+    }
+
     private final URI serverUri;
     private final HttpClient httpClient;
-    private final BiConsumer<String, String> onAiChatCallback;
+    private final AiReplyHandler replyHandler;
     private final AtomicBoolean connecting = new AtomicBoolean(false);
 
     private volatile WebSocket webSocket;
 
-    public AiWebSocketClient(String wsUrl, BiConsumer<String, String> onAiChatCallback) {
+    public AiWebSocketClient(String wsUrl, AiReplyHandler replyHandler) {
         this.serverUri = URI.create(wsUrl);
-        this.onAiChatCallback = onAiChatCallback;
+        this.replyHandler = replyHandler;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
@@ -145,8 +149,9 @@ public class AiWebSocketClient {
             if ("ai_chat".equals(type)) {
                 String aiName = obj.has("ai_name") ? obj.get("ai_name").getAsString() : "Kaya";
                 String reply = obj.has("reply") ? obj.get("reply").getAsString() : "";
-                if (!reply.isEmpty()) {
-                    onAiChatCallback.accept(aiName, reply);
+                String action = obj.has("action") ? obj.get("action").getAsString() : "none";
+                if (!reply.isEmpty() || !"none".equals(action)) {
+                    replyHandler.onReply(aiName, reply, action);
                 }
             }
         } catch (Exception e) {
