@@ -259,6 +259,9 @@ public class McAiFriendMod {
                 return;
             }
             if (kayaPlayer != null) {
+                // Disk'e 0 can ile kaydedilmesini onle
+                kayaPlayer.setHealth(kayaPlayer.getMaxHealth());
+                kayaPlayer.clearFire();
                 try { currentServer.getPlayerList().remove(kayaPlayer); } catch (Exception ignored) {}
                 kayaPlayer = null;
             }
@@ -267,6 +270,11 @@ public class McAiFriendMod {
             KayaServerPlayer kaya = new KayaServerPlayer(currentServer, level);
             currentServer.getPlayerList().placeNewPlayer(conn, kaya);
             kaya.connection = new KayaPacketListener(currentServer, conn, kaya);
+            // Eski kayittan 0 can yuklendiyse bile tam canla canlandir
+            kaya.setHealth(kaya.getMaxHealth());
+            kaya.getFoodData().setFoodLevel(20);
+            kaya.clearFire();
+            kaya.removeAllEffects();
             kaya.teleportTo(level, owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot(), 0.0F);
             attachCallback(kaya);
             this.kayaPlayer = kaya;
@@ -279,6 +287,8 @@ public class McAiFriendMod {
     private void respawnKaya(ServerPlayer owner) {
         if (currentServer == null) return;
         if (kayaPlayer != null) {
+            kayaPlayer.setHealth(kayaPlayer.getMaxHealth());
+            kayaPlayer.clearFire();
             try { currentServer.getPlayerList().remove(kayaPlayer); } catch (Exception ignored) {}
             kayaPlayer = null;
         }
