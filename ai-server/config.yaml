@@ -1,0 +1,23 @@
+server:
+  host: "127.0.0.1"
+  port: 8765
+
+ollama:
+  base_url: "http://127.0.0.1:11434"
+  model: "qwen3.5:9b"
+  num_ctx: 8192
+  temperature: 0.75
+  top_p: 0.9
+  keep_alive: "10m"
+  timeout_seconds: 90
+  # Oyun ici hizli sohbet icin dusunme modu kapali, karmasik planlarda acik kullanilabilir
+  think_in_chat: false
+
+memory:
+  db_path: "data/memory.db"
+  recent_messages_limit: 12
+  retrieved_memories_limit: 6
+  auto_extract_memories: true
+
+personality:
+  core_path: "personality/core.yaml"
