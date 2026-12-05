@@ -12,10 +12,13 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Monster;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -79,7 +82,6 @@ public class KayaServerPlayer extends ServerPlayer {
 
     @Override
     public boolean hurt(DamageSource source, float amount) {
-        // BUG 1 FIX: Oluyken veya olme animasyonundayken asla tekrar hasar alma / hedef olma
         if (this.isDeadOrDying() || this.isRemoved()) {
             return false;
         }
@@ -87,7 +89,6 @@ public class KayaServerPlayer extends ServerPlayer {
     }
 
     public void reviveAt(ServerLevel targetLevel, double x, double y, double z, float yRot) {
-        // BUG 2 & 4 FIX: Olum, dusme mesafesi, ates, bogulma ve boyut durumunu eksiksiz sifirla
         this.dead = false;
         this.deathTime = 0;
         this.fallDistance = 0.0F;
@@ -166,13 +167,8 @@ public class KayaServerPlayer extends ServerPlayer {
         return map;
     }
 
-    /**
-     * BUG 1 FIX: Oluyken de doTick() calismali ki deathTime 20'ye ulasip ceset dunyadan silinsin!
-     */
     public void tickAiAndPhysics() {
-        if (this.isRemoved()) {
-            return;
-        }
+        if (this.isRemoved()) return;
 
         if (!this.isAlive()) {
             this.xxa = 0.0F;
@@ -186,10 +182,29 @@ public class KayaServerPlayer extends ServerPlayer {
         if (this.getHealth() <= 8.0F && this.tickCount % 20 == 0) {
             tryEatAnyFood();
         }
+        // BUG 6 FIX: Yakina atilan esyalari (kilic, zirh, yemek) 2.8 bloktan topla + zirhsa otomatik giy
+        if (this.tickCount % 8 == 0) {
+            collectNearbyDrops(2.8D, false);
+        }
 
         this.xxa = 0.0F;
         this.zza = 0.0F;
         this.setJumping(false);
+
+        // BUG 8 FIX: Kendini savunma icgudusu - bir canavar vurduysa bos durma, karsilik ver!
+        LivingEntity attacker = this.getLastHurtByMob();
+        if (attacker instanceof Monster m && m.isAlive() && !m.isRemoved()
+                && this.distanceTo(m) <= 8.0F && this.mode != Mode.ATTACK_HOSTILES) {
+            equipBestWeapon();
+            lookAndWalkToward(m.getX(), m.getY(), m.getZ(), 2.2F);
+            if (this.distanceTo(m) <= 3.5F && attackCooldownTicks <= 0 && m.invulnerableTime <= 2) {
+                this.swing(InteractionHand.MAIN_HAND);
+                this.attack(m);
+                attackCooldownTicks = 12;
+            }
+            this.doTick();
+            return;
+        }
 
         switch (this.mode) {
             case FOLLOW -> tickFollowOwner();
@@ -200,6 +215,30 @@ public class KayaServerPlayer extends ServerPlayer {
         }
 
         this.doTick();
+    }
+
+    /**
+     * BUG 1 & 6 FIX: Kirilan blok veya avlanan hayvandan dusen esyalari aninda envantere alir.
+     */
+    private void collectNearbyDrops(double radius, boolean ignorePickupDelay) {
+        AABB box = this.getBoundingBox().inflate(radius, 2.0D, radius);
+        List<ItemEntity> items = this.level().getEntitiesOfClass(ItemEntity.class, box);
+        for (ItemEntity ie : items) {
+            if (!ie.isAlive() || ie.isRemoved()) continue;
+            if (!ignorePickupDelay && ie.hasPickUpDelay()) continue;
+            ItemStack st = ie.getItem().copy();
+            if (st.getItem() instanceof ArmorItem armor) {
+                EquipmentSlot slot = armor.getEquipmentSlot();
+                if (this.getItemBySlot(slot).isEmpty()) {
+                    this.setItemSlot(slot, st.split(1));
+                }
+            }
+            if (st.isEmpty() || this.getInventory().add(st)) {
+                ie.discard();
+            } else {
+                ie.setItem(st);
+            }
+        }
     }
 
     private ServerPlayer findRealPlayer() {
@@ -290,7 +329,7 @@ public class KayaServerPlayer extends ServerPlayer {
         Monster target = monsters.get(0);
         equipBestWeapon();
         lookAndWalkToward(target.getX(), target.getY(), target.getZ(), 2.2F);
-        if (this.distanceTo(target) <= 3.4F && attackCooldownTicks <= 0 && target.invulnerableTime <= 2) {
+        if (this.distanceTo(target) <= 3.5F && attackCooldownTicks <= 0 && target.invulnerableTime <= 2) {
             this.swing(InteractionHand.MAIN_HAND);
             this.attack(target);
             attackCooldownTicks = 12;
@@ -308,6 +347,7 @@ public class KayaServerPlayer extends ServerPlayer {
         if (activeStep == null) {
             activeStep = stepQueue.poll();
             targetBlockPos = null;
+            huntTarget = null;
             stepTicks = 0;
             breakTicks = 0;
             if (activeStep == null) {
@@ -338,15 +378,9 @@ public class KayaServerPlayer extends ServerPlayer {
                 if (!equipItemByName(q)) reportResult(false, "Envanterde '" + q + "' yok.");
                 activeStep = null;
             }
-            case "give_player" -> {
-                String q = getStr(activeStep, "item");
-                ServerPlayer owner = findRealPlayer();
-                if (owner == null || !giveItemToPlayer(owner, q, stepCountLeft)) {
-                    reportResult(false, "Envanterde verilecek '" + q + "' yok.");
-                }
-                activeStep = null;
-            }
+            case "give_player" -> tickGivePlayer(getStr(activeStep, "item"));
             case "craft" -> {
+                collectNearbyDrops(3.5D, true);
                 String q = getStr(activeStep, "item");
                 String err = tryCraft(serverLevel, q, stepCountLeft);
                 if (err != null) {
@@ -380,6 +414,24 @@ public class KayaServerPlayer extends ServerPlayer {
         }
     }
 
+    // BUG 7 FIX: Oyuncuya esya vermeden once yanina yurur
+    private void tickGivePlayer(String itemQuery) {
+        ServerPlayer owner = findRealPlayer();
+        if (owner == null) {
+            activeStep = null;
+            return;
+        }
+        if (this.distanceTo(owner) > 4.5F && stepTicks < 140) {
+            lookAndWalkToward(owner.getX(), owner.getY(), owner.getZ(), 3.0F);
+            return;
+        }
+        collectNearbyDrops(3.5D, true);
+        if (!giveItemToPlayer(owner, itemQuery, stepCountLeft)) {
+            reportResult(false, "Envanterde oyuncuya verilecek '" + itemQuery + "' yok.");
+        }
+        activeStep = null;
+    }
+
     private void tickGatherBlock(ServerLevel level, String target) {
         if (stepTicks > 240) {
             reportResult(false, "'" + target + "' toplarken ulasilamadi.");
@@ -387,7 +439,7 @@ public class KayaServerPlayer extends ServerPlayer {
             this.mode = Mode.FOLLOW;
             return;
         }
-        if (targetBlockPos == null || !matchesBlockQuery(level.getBlockState(targetBlockPos), target)) {
+        if (targetBlockPos == null || !matchesBlockQuery(level, targetBlockPos, level.getBlockState(targetBlockPos), target)) {
             targetBlockPos = findNearestMatchingBlock(level, target, 28);
             if (targetBlockPos == null) {
                 reportResult(false, "Yakinda '" + target + "' blogu bulunamadi.");
@@ -401,18 +453,55 @@ public class KayaServerPlayer extends ServerPlayer {
         double distSq = this.distanceToSqr(targetBlockPos.getX() + 0.5D, targetBlockPos.getY() + 0.5D, targetBlockPos.getZ() + 0.5D);
         lookAndWalkToward(targetBlockPos.getX() + 0.5D, targetBlockPos.getY(), targetBlockPos.getZ() + 0.5D, 2.8F);
 
-        if (distSq <= 16.0D) { // 4 blok gercek oyuncu erisimi
+        if (distSq <= 16.0D) {
             this.zza = 0.0F;
             equipBestToolFor(level.getBlockState(targetBlockPos));
             breakTicks++;
             if (breakTicks % 6 == 0) this.swing(InteractionHand.MAIN_HAND);
             if (breakTicks >= 20) {
                 level.destroyBlock(targetBlockPos, true, this);
+                // BUG 1 FIX: Dusen blogu aninda envantere topla ki sonraki craft adimi bos kalmasin!
+                collectNearbyDrops(4.5D, true);
                 stepCountLeft--;
                 targetBlockPos = null;
                 breakTicks = 0;
                 stepTicks = 0;
                 if (stepCountLeft <= 0) activeStep = null;
+            }
+        }
+    }
+
+    private void tickHuntEntity(ServerLevel level, String targetQuery) {
+        if (stepTicks > 300) {
+            reportResult(false, "'" + targetQuery + "' avlanirken zaman asimi oldu.");
+            clearPlan();
+            this.mode = Mode.FOLLOW;
+            return;
+        }
+        if (huntTarget == null || !huntTarget.isAlive() || huntTarget.isRemoved()) {
+            huntTarget = findNearestMatchingEntity(level, targetQuery, 28);
+            if (huntTarget == null) {
+                reportResult(false, "Yakinda '" + targetQuery + "' bulunamadi.");
+                clearPlan();
+                this.mode = Mode.FOLLOW;
+                return;
+            }
+        }
+        equipBestWeapon();
+        lookAndWalkToward(huntTarget.getX(), huntTarget.getY(), huntTarget.getZ(), 2.1F);
+        if (this.distanceTo(huntTarget) <= 3.5F && attackCooldownTicks <= 0 && huntTarget.invulnerableTime <= 2) {
+            this.swing(InteractionHand.MAIN_HAND);
+            this.attack(huntTarget);
+            attackCooldownTicks = 12;
+            if (!huntTarget.isAlive()) {
+                // BUG 1 FIX: Hayvandan dusen yun/eti aninda topla!
+                collectNearbyDrops(4.5D, true);
+                stepCountLeft--;
+                huntTarget = null;
+                stepTicks = 0;
+                if (stepCountLeft <= 0) {
+                    activeStep = null;
+                }
             }
         }
     }
@@ -490,6 +579,10 @@ public class KayaServerPlayer extends ServerPlayer {
     }
 
     private String tryPlaceBlock(ServerLevel level, String itemQuery, BlockPos pos) {
+        // BUG 7 FIX: Kendi kafasinin/ayaginin icine blok koyup bogulmasini onle
+        if (pos.equals(this.blockPosition()) || pos.equals(this.blockPosition().above())) {
+            pos = pos.relative(this.getDirection());
+        }
         if (!level.getBlockState(pos).canBeReplaced()) {
             pos = pos.above();
             if (!level.getBlockState(pos).canBeReplaced()) return "Blok koyulacak yer dolu.";
@@ -526,11 +619,26 @@ public class KayaServerPlayer extends ServerPlayer {
         return null;
     }
 
+    /**
+     * BUG 2 & 4 FIX: Tum eslesen tarifleri dener (ornegin oak_planks istense bile acacia_log varsa acacia_planks uretir)
+     * ve uretilen alet/silahi otomatik eline alir!
+     */
     private String tryCraft(ServerLevel level, String itemQuery, int times) {
+        String normQ = mapTurkishItemAlias(itemQuery);
+        boolean wantsAnyPlanks = normQ.contains("planks");
         var recipes = level.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING);
+        boolean foundAnyMatchingRecipe = false;
+
         for (Recipe<?> recipe : recipes) {
             ItemStack result = recipe.getResultItem(level.registryAccess());
-            if (result.isEmpty() || !matchesItemQuery(result, itemQuery)) continue;
+            if (result.isEmpty()) continue;
+            ResourceLocation resKey = ForgeRegistries.ITEMS.getKey(result.getItem());
+            String resPath = resKey != null ? resKey.getPath().toLowerCase() : "";
+
+            boolean matches = wantsAnyPlanks ? resPath.endsWith("_planks") : matchesItemQuery(result, itemQuery);
+            if (!matches) continue;
+
+            foundAnyMatchingRecipe = true;
             int crafted = 0;
             for (int t = 0; t < times; t++) {
                 if (!consumeIngredients(recipe.getIngredients())) break;
@@ -539,8 +647,13 @@ public class KayaServerPlayer extends ServerPlayer {
             }
             if (crafted > 0) {
                 this.swing(InteractionHand.MAIN_HAND);
+                if (resPath.contains("sword") || resPath.contains("pickaxe") || resPath.contains("axe")) {
+                    equipItemByName(resPath);
+                }
                 return null;
             }
+        }
+        if (foundAnyMatchingRecipe) {
             return "'" + itemQuery + "' craft etmek icin envanterde yeterli malzeme yok.";
         }
         return "'" + itemQuery + "' icin tarif bulunamadi.";
@@ -648,61 +761,57 @@ public class KayaServerPlayer extends ServerPlayer {
         return true;
     }
 
+    // BUG 3 FIX: Turkce esya adlarini da destekler (yun -> wool, kilic -> sword, tahta -> planks vb.)
+    private static String mapTurkishItemAlias(String query) {
+        String q = normalizeTr(query);
+        if (q.equals("yun")) return "wool";
+        if (q.equals("odun") || q.equals("agac")) return "log";
+        if (q.equals("tahta")) return "planks";
+        if (q.equals("cubuk")) return "stick";
+        if (q.equals("tahta_kazma")) return "wooden_pickaxe";
+        if (q.equals("tas_kazma")) return "stone_pickaxe";
+        if (q.equals("tahta_kilic")) return "wooden_sword";
+        if (q.equals("tas_kilic")) return "stone_sword";
+        if (q.equals("kazma")) return "pickaxe";
+        if (q.equals("kilic")) return "sword";
+        if (q.equals("balta")) return "axe";
+        if (q.equals("mesale")) return "torch";
+        if (q.equals("firin")) return "furnace";
+        if (q.equals("sandik")) return "chest";
+        if (q.equals("calisma_masasi")) return "crafting_table";
+        if (q.equals("komur")) return "coal";
+        if (q.equals("demir")) return "iron";
+        if (q.equals("elmas")) return "diamond";
+        if (q.equals("tas")) return "cobblestone";
+        return q;
+    }
+
     private boolean matchesItemQuery(ItemStack stack, String query) {
         if (query == null || query.isBlank()) return false;
-        String q = query.toLowerCase().replace(" ", "_");
+        String q = mapTurkishItemAlias(query);
         ResourceLocation key = ForgeRegistries.ITEMS.getKey(stack.getItem());
         String id = key != null ? key.toString().toLowerCase() : "";
         String path = key != null ? key.getPath().toLowerCase() : "";
         return path.equals(q) || id.equals(q) || path.contains(q);
     }
 
-    private boolean matchesBlockQuery(BlockState state, String query) {
+    private boolean matchesBlockQuery(ServerLevel level, BlockPos pos, BlockState state, String query) {
         if (state.isAir() || query == null || query.isBlank()) return false;
-        String q = query.toLowerCase().replace(" ", "_")
-                .replace("ğ", "g").replace("ü", "u").replace("ş", "s")
-                .replace("ı", "i").replace("ö", "o").replace("ç", "c");
+        // BUG 5 FIX: Kirilamaz bloklari (bedrock vb.) asla hedef alma
+        if (state.getDestroySpeed(level, pos) < 0.0F) return false;
+        String q = normalizeTr(query);
         if (q.equals("logs") || q.equals("log") || q.equals("wood") || q.equals("tree")
                 || q.equals("odun") || q.equals("agac") || q.endsWith("_log") || q.contains("log")) {
             return state.is(BlockTags.LOGS);
         }
+        if (q.equals("tas")) q = "stone";
+        if (q.equals("firin")) q = "furnace";
+        if (q.equals("sandik")) q = "chest";
+        if (q.equals("calisma_masasi")) q = "crafting_table";
         ResourceLocation key = ForgeRegistries.BLOCKS.getKey(state.getBlock());
         String id = key != null ? key.toString().toLowerCase() : "";
         String path = key != null ? key.getPath().toLowerCase() : "";
         return path.equals(q) || id.equals(q) || path.contains(q);
-    }
-
-    private void tickHuntEntity(ServerLevel level, String targetQuery) {
-        if (stepTicks > 300) {
-            reportResult(false, "'" + targetQuery + "' avlanirken zaman asimi oldu.");
-            clearPlan();
-            this.mode = Mode.FOLLOW;
-            return;
-        }
-        if (huntTarget == null || !huntTarget.isAlive() || huntTarget.isRemoved()) {
-            huntTarget = findNearestMatchingEntity(level, targetQuery, 28);
-            if (huntTarget == null) {
-                reportResult(false, "Yakinda '" + targetQuery + "' bulunamadi.");
-                clearPlan();
-                this.mode = Mode.FOLLOW;
-                return;
-            }
-        }
-        equipBestWeapon();
-        lookAndWalkToward(huntTarget.getX(), huntTarget.getY(), huntTarget.getZ(), 2.1F);
-        if (this.distanceTo(huntTarget) <= 3.5F && attackCooldownTicks <= 0 && huntTarget.invulnerableTime <= 2) {
-            this.swing(InteractionHand.MAIN_HAND);
-            this.attack(huntTarget);
-            attackCooldownTicks = 12;
-            if (!huntTarget.isAlive()) {
-                stepCountLeft--;
-                huntTarget = null;
-                stepTicks = 0;
-                if (stepCountLeft <= 0) {
-                    activeStep = null;
-                }
-            }
-        }
     }
 
     private LivingEntity findNearestMatchingEntity(ServerLevel level, String query, int radius) {
@@ -739,12 +848,11 @@ public class KayaServerPlayer extends ServerPlayer {
         BlockPos origin = this.blockPosition();
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
-        // BUG 5 FIX: dy -2..+3 erisilebilir yukseklikle sinirla (5 blok yukariya bakip takilmasin)
         for (int dx = -radius; dx <= radius; dx++) {
             for (int dy = -2; dy <= 3; dy++) {
                 for (int dz = -radius; dz <= radius; dz++) {
                     BlockPos p = origin.offset(dx, dy, dz);
-                    if (matchesBlockQuery(level.getBlockState(p), query)) {
+                    if (matchesBlockQuery(level, p, level.getBlockState(p), query)) {
                         double d = p.distSqr(origin);
                         if (d < bestDist) {
                             bestDist = d;

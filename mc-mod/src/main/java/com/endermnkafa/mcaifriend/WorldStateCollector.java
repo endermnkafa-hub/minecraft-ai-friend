@@ -16,7 +16,9 @@ import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 public class WorldStateCollector {
 
@@ -42,6 +44,9 @@ public class WorldStateCollector {
         wObj.addProperty("is_raining", level.isRaining());
         int nearestTree = findNearestTreeDistance(level, pos, 24);
         wObj.addProperty("nearest_tree_dist", nearestTree);
+        JsonArray usefulArr = new JsonArray();
+        for (String b : findNearbyUsefulBlocks(level, pos, 14)) { usefulArr.add(b); }
+        wObj.add("nearby_useful_blocks", usefulArr);
         root.add("world", wObj);
 
         AABB box = player.getBoundingBox().inflate(22.0D);
@@ -97,6 +102,26 @@ public class WorldStateCollector {
         root.add("kaya", kObj);
 
         return root;
+    }
+
+    private static Set<String> findNearbyUsefulBlocks(ServerLevel level, BlockPos origin, int radius) {
+        Set<String> found = new LinkedHashSet<>();
+        for (int dx = -radius; dx <= radius; dx += 2) {
+            for (int dy = -2; dy <= 3; dy++) {
+                for (int dz = -radius; dz <= radius; dz += 2) {
+                    BlockPos p = origin.offset(dx, dy, dz);
+                    ResourceLocation key = ForgeRegistries.BLOCKS.getKey(level.getBlockState(p).getBlock());
+                    if (key == null) continue;
+                    String path = key.getPath();
+                    if (path.contains("furnace") || path.equals("crafting_table") || path.contains("chest")
+                            || path.endsWith("_ore")) {
+                        found.add(path);
+                        if (found.size() >= 6) return found;
+                    }
+                }
+            }
+        }
+        return found;
     }
 
     private static int findNearestTreeDistance(ServerLevel level, BlockPos origin, int radius) {

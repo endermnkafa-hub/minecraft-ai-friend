@@ -41,7 +41,9 @@ def _summarize_game_context(ctx: dict[str, Any]) -> str:
         rain = "yagmurlu" if w.get("is_raining") else "acik"
         tree_d = w.get("nearest_tree_dist", -1)
         tree_str = f"en yakin agac {tree_d}m uzakta" if tree_d >= 0 else "24m icinde agac yok"
-        parts.append(f"Zaman/Hava: {phase}, {rain}, {tree_str}.")
+        useful = w.get("nearby_useful_blocks") or []
+        useful_str = f", yakindaki faydali bloklar: {', '.join(useful)}" if useful else ""
+        parts.append(f"Zaman/Hava: {phase}, {rain}, {tree_str}{useful_str}.")
 
     if mobs:
         mob_str = ", ".join(f"{m.get('type')} ({m.get('distance')}m)" for m in mobs[:3])
