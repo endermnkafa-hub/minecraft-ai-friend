@@ -28,7 +28,7 @@ memory_store = MemoryStore(db_path)
 wiki_client = WikiResearchClient(db_path)
 ollama = OllamaClient(cfg.ollama)
 
-app = FastAPI(title="Minecraft AI Friend Server", version="0.5.0")
+app = FastAPI(title="Minecraft AI Friend Server", version="0.6.0")
 
 
 class ChatRequest(BaseModel):
@@ -55,15 +55,14 @@ def parse_reply_and_steps(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
                         if act in VALID_STEP_ACTIONS:
                             s["action"] = act
                             clean_steps.append(s)
-            if reply or clean_steps:
-                return reply, clean_steps
+            return reply, clean_steps
         except Exception:
             pass
     return text, []
 
 
 async def _extract_memories_background(player_msg: str, ai_reply: str) -> None:
-    if not cfg.memory.auto_extract_memories:
+    if not cfg.memory.auto_extract_memories or not ai_reply:
         return
     try:
         msgs = build_memory_extraction_prompt(player_msg, ai_reply)
@@ -120,7 +119,8 @@ async def handle_player_message(
     llm_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
     for m in recent:
         llm_messages.append({"role": m["role"], "content": m["content"]})
-    llm_messages.append({"role": "user", "content": f"{sender}: {clean_msg}"})
+    # Kullanici adi "Dev" gibi kelimelerle karismasin diye sabit "Oyuncu:" etiketi kullan
+    llm_messages.append({"role": "user", "content": f"Oyuncu: {clean_msg}"})
 
     result = await ollama.chat(llm_messages, think=think, json_mode=True)
     reply, steps = parse_reply_and_steps(result.content)
@@ -161,6 +161,36 @@ async def handle_game_event(
     prompt = (
         f"[OYUN OLAYI: {event_name}] {detail}. "
         "Kendi inisiyatifinle 1-2 dogal cumle soyle ve gerekiyorsa uygun adimlari sec."
+    )
+    result = await ollama.chat(
+        [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
+        think=False,
+        json_mode=True,
+    )
+    reply, steps = parse_reply_and_steps(result.content)
+    if reply:
+        memory_store.log_message("assistant", core_personality.get("name", "Kaya"), reply)
+    return {"ai_name": core_personality.get("name", "Kaya"), "reply": reply, "steps": steps}
+
+
+async def handle_autonomy_tick(game_context: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Kaya'nin oyuncu hicbir sey yazmadan kendi kendine dusunup karar verdigi otonom dongu."""
+    state = memory_store.get_character_state()
+    rules = memory_store.list_learned_rules()
+    system_prompt = build_system_prompt(
+        core=core_personality,
+        character_state=state,
+        relevant_memories=[],
+        game_context=game_context,
+        learned_rules=rules,
+        require_json_action=True,
+    )
+    prompt = (
+        "[OTONOM KARAR ANI] Oyuncu bir suredir bir sey yazmadi. "
+        "Kendi envanterine, yakindaki tehlikelere ve zamana bak. "
+        "Eger yapacak mantikli bir seyin varsa (ornegin elinde silah/alet yoksa odun toplayip tahta/kilic yapmak, "
+        "yakinda dusman varsa saldirmak veya kisa bir fikir/yorum soylemek) adimini sec ve en fazla 1 kisa cumle yaz. "
+        'Eger su an her sey yolundaysa ve gevezelik etmeye gerek yoksa {"reply": "", "steps": []} don.'
     )
     result = await ollama.chat(
         [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
@@ -218,8 +248,11 @@ async def minecraft_ws(ws: WebSocket) -> None:
                     game_context=data.get("game_context"),
                 )
                 await ws.send_json({"type": "ai_chat", **resp})
+            elif msg_type == "autonomy_tick":
+                resp = await handle_autonomy_tick(game_context=data.get("game_context"))
+                if resp.get("reply") or resp.get("steps"):
+                    await ws.send_json({"type": "ai_chat", **resp})
             elif msg_type == "action_result":
-                # Basarisiz eylem olursa Kaya gercegi gorup oyuncuya durustce soyler
                 ok = bool(data.get("success", False))
                 detail = str(data.get("detail") or "")
                 if not ok and detail:

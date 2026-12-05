@@ -64,11 +64,15 @@ public class KayaServerPlayer extends ServerPlayer {
     private int stepTicks = 0;
     private int breakTicks = 0;
     private int roamCooldown = 0;
+    private int attackCooldownTicks = 0;
+    private int strafeTicks = 0;
+    private float strafeDir = 1.0F;
+    private Vec3 lastStuckCheckPos = Vec3.ZERO;
+    private int stuckCheckTicks = 0;
 
     public KayaServerPlayer(MinecraftServer server, ServerLevel level) {
         super(server, level, new GameProfile(PLAYER_UUID, PLAYER_NAME));
         this.setGameMode(GameType.SURVIVAL);
-        this.spawnInvulnerableTime = 0;
     }
 
     @Override
@@ -138,6 +142,9 @@ public class KayaServerPlayer extends ServerPlayer {
             return;
         }
 
+        if (attackCooldownTicks > 0) attackCooldownTicks--;
+        if (this.getHealth() <= 8.0F && this.tickCount % 20 == 0) { tryEatAnyFood(); }
+
         // Varsayilan durma girdisi
         this.xxa = 0.0F;
         this.zza = 0.0F;
@@ -179,7 +186,19 @@ public class KayaServerPlayer extends ServerPlayer {
 
         if (horizDistSq > (double) (stopDist * stopDist)) {
             this.zza = 0.98F;
-            // Suda ise yuz, onunde 1 blok engel varsa zipla
+            if (strafeTicks > 0) {
+                strafeTicks--;
+                this.xxa = 0.75F * strafeDir;
+            }
+            if (++stuckCheckTicks >= 20) {
+                stuckCheckTicks = 0;
+                if (this.position().distanceToSqr(lastStuckCheckPos) < 0.12D) {
+                    strafeTicks = 18;
+                    strafeDir = -strafeDir;
+                    if (this.onGround()) this.jumpFromGround();
+                }
+                lastStuckCheckPos = this.position();
+            }
             if (this.isInWater()) {
                 this.setJumping(true);
             } else if (this.onGround() && shouldJumpAhead(dx, dz)) {
@@ -230,9 +249,10 @@ public class KayaServerPlayer extends ServerPlayer {
         Monster target = monsters.get(0);
         equipBestWeapon();
         lookAndWalkToward(target.getX(), target.getY(), target.getZ(), 2.2F);
-        if (this.distanceTo(target) <= 3.3F && this.getAttackStrengthScale(0.5F) >= 0.9F) {
+        if (this.distanceTo(target) <= 3.4F && attackCooldownTicks <= 0 && target.invulnerableTime <= 2) {
             this.swing(InteractionHand.MAIN_HAND);
             this.attack(target);
+            attackCooldownTicks = 12;
         }
     }
 
@@ -625,6 +645,22 @@ public class KayaServerPlayer extends ServerPlayer {
             }
         }
         return best;
+    }
+
+    private void tryEatAnyFood() {
+        Inventory inv = this.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.isEdible() && st.getFoodProperties(this) != null) {
+                int nut = st.getFoodProperties(this).getNutrition();
+                this.getFoodData().eat(nut, st.getFoodProperties(this).getSaturationModifier());
+                this.heal(Math.max(2.0F, nut));
+                st.shrink(1);
+                if (st.isEmpty()) inv.setItem(i, ItemStack.EMPTY);
+                this.swing(InteractionHand.MAIN_HAND);
+                return;
+            }
+        }
     }
 
     private static String getStr(JsonObject obj, String key) {

@@ -85,6 +85,14 @@ public class AiWebSocketClient {
         return sendRaw(payload);
     }
 
+    public boolean sendAutonomyTick(JsonObject gameContext) {
+        if (!isConnected()) return false;
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "autonomy_tick");
+        if (gameContext != null) payload.add("game_context", gameContext);
+        return sendRaw(payload);
+    }
+
     public boolean sendActionResult(boolean success, String detail, JsonObject gameContext) {
         if (!isConnected()) return false;
         JsonObject payload = new JsonObject();

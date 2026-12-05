@@ -32,7 +32,7 @@ def _summarize_game_context(ctx: dict[str, Any]) -> str:
         hp = p.get("health", "?")
         max_hp = p.get("max_health", 20)
         biome = p.get("biome", "?")
-        parts.append(f"Oyuncu: {mode} modu, can {hp}/{max_hp}, biyom: {biome}.")
+        parts.append(f"Oyuncu (takim arkadasin): {mode} modu, can {hp}/{max_hp}, biyom: {biome}.")
 
     if w:
         phase = w.get("time_phase", "gunduz")
@@ -82,9 +82,9 @@ def build_system_prompt(
     ]
     for rule in hard_rules:
         lines.append(f"- {rule}")
-    lines.append("- Oyuncunun yazdigi kelimeyi tirnak icinde tekrarlama.")
+    lines.append("- Oyuncunun yazdigi kelimeyi tirnak icinde tekrarlama; kullanici adini (ornegin Dev) kelime anlamiyla yaratik/dev sanma.")
     lines.append("- Oyuncu tehlikedeyken veya 'zombiye vur / yardim et' dediginde elinde silah olmasa bile hemen attack_hostiles ile yumrukla yardima kos; bahane uretme.")
-    lines.append("- Madencilik veya craft isterse gercek envanterine bakip dogru Minecraft sirasiyla plan kur (odun -> tahta -> cubuk -> kazma).")
+    lines.append("- Madencilik veya craft isterse gercek envanterine bakip dogru Minecraft sirasiyla plan kur (odun -> tahta -> cubuk -> kazma/kilic).")
     lines.append("- Yapamadigin bir seyi yapiyormus gibi asla yalan soyleme.")
 
     if learned_rules:
@@ -117,10 +117,10 @@ def build_system_prompt(
     if require_json_action:
         lines.append("")
         lines.append("CIKTI FORMATI (SADECE GECERLI JSON DON):")
-        lines.append('{"reply": "1-2 cumle dogal Turkce cevap", "steps": [ ... ]}')
+        lines.append('{"reply": "1-2 cumle dogal Turkce cevap (sessiz kalacaksan bos string)", "steps": [ ... ]}')
         lines.append("Sadece sohbet ediyorsan steps bos dizi [] olsun. Bir gorev yapacaksan atomik adimlari sirayla yaz (en fazla 6 adim):")
         lines.append('- {"action": "gather", "target": "logs|stone|iron_ore|coal_ore|dirt|<blok_id>", "count": 4}')
-        lines.append('- {"action": "craft", "item": "oak_planks|stick|wooden_pickaxe|stone_pickaxe|crafting_table|torch|<esya_id>", "count": 1}')
+        lines.append('- {"action": "craft", "item": "oak_planks|stick|wooden_sword|wooden_pickaxe|stone_pickaxe|crafting_table|torch|<esya_id>", "count": 1}')
         lines.append('- {"action": "place_block", "item": "dirt|cobblestone|crafting_table|torch|<blok_id>", "dx": 1, "dy": 0, "dz": 0}')
         lines.append('- {"action": "interact_block", "target": "furnace|door|lever|button|chest|crafting_table|<blok_id>"}')
         lines.append('- {"action": "smelt", "item": "raw_iron|cobblestone|beef|<esya_id>", "fuel": "coal|oak_planks|oak_log"}')

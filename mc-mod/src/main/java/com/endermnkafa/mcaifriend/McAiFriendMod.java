@@ -39,6 +39,9 @@ public class McAiFriendMod {
     private int tickCounter = 0;
     private int respawnCountdownTicks = -1;
     private int initialSpawnDelayTicks = -1;
+    private int autonomyTicks = 0;
+    private boolean autonomyEnabled = true;
+    private long lastPlayerChatMs = 0L;
 
     private final AiWebSocketClient wsClient;
 
@@ -121,6 +124,7 @@ public class McAiFriendMod {
         String message = event.getRawText();
         if (message == null || message.isBlank()) return;
         JsonObject ctx = WorldStateCollector.collect(player, kayaPlayer);
+        this.lastPlayerChatMs = System.currentTimeMillis();
         boolean sent = wsClient.sendPlayerChat(sender, message, ctx);
         if (!sent) {
             player.sendSystemMessage(Component.literal("[AI] Yerel AI sunucusuna bagli degil ('/ai reconnect').").withStyle(ChatFormatting.GRAY));
@@ -152,6 +156,22 @@ public class McAiFriendMod {
             ServerPlayer owner = getRealPlayer();
             if (owner != null) {
                 respawnKaya(owner);
+            }
+        }
+
+        // Otonom yasam dongusu: her ~30 saniyede bir Kaya bosta ise kendi kararini verir
+        if (autonomyEnabled && kayaPlayer != null && kayaPlayer.isAlive()
+                && (kayaPlayer.getMode() == KayaServerPlayer.Mode.FOLLOW || kayaPlayer.getMode() == KayaServerPlayer.Mode.ROAM)) {
+            if (++autonomyTicks >= 600) {
+                autonomyTicks = 0;
+                long nowMs = System.currentTimeMillis();
+                if ((nowMs - lastPlayerChatMs) > 25_000L && (nowMs - lastProactiveMs) > 25_000L) {
+                    ServerPlayer pAuto = getRealPlayer();
+                    if (pAuto != null) {
+                        lastProactiveMs = nowMs;
+                        wsClient.sendAutonomyTick(WorldStateCollector.collect(pAuto, kayaPlayer));
+                    }
+                }
             }
         }
 
@@ -193,6 +213,11 @@ public class McAiFriendMod {
                     ServerPlayer player = ctx.getSource().getPlayerOrException();
                     spawnOrTeleportKaya(player, true);
                     ctx.getSource().sendSuccess(() -> Component.literal("[AI] Kaya yanina geldi!").withStyle(ChatFormatting.AQUA), false);
+                    return 1;
+                }))
+                .then(Commands.literal("auto").executes(ctx -> {
+                    autonomyEnabled = !autonomyEnabled;
+                    ctx.getSource().sendSuccess(() -> Component.literal("[AI] Otonom mod: " + (autonomyEnabled ? "ACIK" : "KAPALI")).withStyle(ChatFormatting.AQUA), false);
                     return 1;
                 }))
                 .then(Commands.literal("inv").executes(ctx -> {
