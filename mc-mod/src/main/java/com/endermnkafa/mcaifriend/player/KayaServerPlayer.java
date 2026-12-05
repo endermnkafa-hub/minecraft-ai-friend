@@ -80,6 +80,25 @@ public class KayaServerPlayer extends ServerPlayer {
         return true;
     }
 
+    public void reviveAt(ServerLevel targetLevel, double x, double y, double z, float yRot) {
+        this.dead = false;
+        this.deathTime = 0;
+        this.revive();
+        this.setHealth(this.getMaxHealth());
+        this.getFoodData().setFoodLevel(20);
+        this.clearFire();
+        this.removeAllEffects();
+        this.setDeltaMovement(Vec3.ZERO);
+        this.setPos(x, y, z);
+        this.setYRot(yRot);
+        this.setYHeadRot(yRot);
+        this.yBodyRot = yRot;
+        this.setSimpleMode(Mode.FOLLOW);
+        if (targetLevel.getEntity(this.getUUID()) == null) {
+            targetLevel.addRespawnedPlayer(this);
+        }
+    }
+
     public void setActionResultCallback(BiConsumer<Boolean, String> cb) {
         this.actionResultCallback = cb;
     }

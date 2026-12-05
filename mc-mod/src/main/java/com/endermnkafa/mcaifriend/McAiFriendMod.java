@@ -287,10 +287,8 @@ public class McAiFriendMod {
     private void respawnKaya(ServerPlayer owner) {
         if (currentServer == null) return;
         if (kayaPlayer != null) {
-            kayaPlayer.setHealth(kayaPlayer.getMaxHealth());
-            kayaPlayer.clearFire();
-            try { currentServer.getPlayerList().remove(kayaPlayer); } catch (Exception ignored) {}
-            kayaPlayer = null;
+            kayaPlayer.reviveAt(owner.serverLevel(), owner.getX() + 2.0D, owner.getY(), owner.getZ() + 2.0D, owner.getYRot());
+            return;
         }
         spawnOrTeleportKaya(owner, true);
     }
